@@ -12,23 +12,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Fix Folder Layout and Swift Imports
+      - name: Prepare Project and Patch Swift
         run: |
           mkdir -p Sources
           mv -f *.swift Sources/ 2>/dev/null || true
-          python3 - << 'EOF'
-          import glob, os
-
-          for p in glob.glob("Sources/*.swift"):
-              s = open(p, encoding="utf-8").read()
-              header = "import Foundation\nimport UIKit\nimport SwiftUI\nimport Combine\nimport AVFoundation\n"
-              if "import Combine" not in s:
-                  s = header + s
-              s = s.replace("@StateObject private var monitor = SystemMonitor()", "@StateObject private var monitor: SystemMonitor")
-              s = s.replace("@StateObject private var speed = SpeedEngine()", "@StateObject private var speed: SpeedEngine")
-              open(p, "w", encoding="utf-8").write(s)
-
-          yml = """name: PerfHUD
+          cat << 'EOF' > project.yml
+          name: PerfHUD
           options:
             bundleIdPrefix: com.local.perfhud
             deploymentTarget:
@@ -57,10 +46,20 @@ jobs:
                     - processing
                   NSAppTransportSecurity:
                     NSAllowsArbitraryLoads: true
-          """
-          open("project.yml", "w", encoding="utf-8").write(yml)
-          print("Patched files:", glob.glob("Sources/*.swift"))
           EOF
+          python3 -c '
+          import glob
+          for p in glob.glob("Sources/*.swift"):
+              s = open(p, encoding="utf-8").read()
+              header = "import Foundation\nimport UIKit\nimport SwiftUI\nimport Combine\nimport AVFoundation\n"
+              if "import Combine" not in s:
+                  s = header + s
+              s = s.replace("@StateObject private var monitor = SystemMonitor()", "@StateObject private var monitor: SystemMonitor")
+              s = s.replace("@StateObject private var speed = SpeedEngine()", "@StateObject private var speed: SpeedEngine")
+              s = s.replace("drawHUD(in: ctx, now: now)", "UIGraphicsPushContext(ctx)\n        drawHUD(in: ctx, now: now)\n        UIGraphicsPopContext()")
+              open(p, "w", encoding="utf-8").write(s)
+          print("Patched:", glob.glob("Sources/*.swift"))
+          '
 
       - name: Install XcodeGen
         run: brew install xcodegen
