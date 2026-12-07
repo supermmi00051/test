@@ -51,8 +51,8 @@ jobs:
           import glob
           for p in glob.glob("Sources/*.swift"):
               s = open(p, encoding="utf-8").read()
-              header = "import Foundation\nimport UIKit\nimport SwiftUI\nimport Combine\nimport AVFoundation\n"
-              if "import Combine" not in s:
+              header = "import Foundation\nimport UIKit\nimport SwiftUI\nimport Combine\nimport AVFoundation\nimport AVKit\n"
+              if "import AVKit" not in s:
                   s = header + s
               s = s.replace("@StateObject private var monitor = SystemMonitor()", "@StateObject private var monitor: SystemMonitor")
               s = s.replace("@StateObject private var speed = SpeedEngine()", "@StateObject private var speed: SpeedEngine")
