@@ -151,4 +151,102 @@ jobs:
                   f.write(content)
 
           W = H = 1024
-          cx = cy = 51
+          cx = cy = 511.5
+          R = 445.0
+          palette = [
+              (255, 13, 122),
+              (255, 140, 0),
+              (242, 235, 13),
+              (38, 230, 64),
+              (0, 199, 250),
+              (20, 71, 245),
+              (158, 31, 235),
+          ]
+          n_pal = len(palette)
+          rows = bytearray()
+          for y in range(H):
+              rows.append(0)
+              dy = y - cy
+              dy2 = dy * dy
+              for x in range(W):
+                  dx = x - cx
+                  dist2 = dx * dx + dy2
+                  if dist2 > R * R:
+                      rows.extend((245, 245, 247))
+                  else:
+                      dist = math.sqrt(dist2)
+                      ang = math.atan2(dy, dx) + math.pi
+                      swirl = ang + 0.35 * math.sin(dist * 0.022)
+                      pos = (swirl / (2.0 * math.pi)) * n_pal
+                      idx = int(pos) % n_pal
+                      nxt = (idx + 1) % n_pal
+                      f = pos - math.floor(pos)
+                      c0, c1 = palette[idx], palette[nxt]
+                      r = c0[0] + (c1[0] - c0[0]) * f
+                      g = c0[1] + (c1[1] - c0[1]) * f
+                      b = c0[2] + (c1[2] - c0[2]) * f
+                      if dist < 240:
+                          t_in = 1.0 - (dist / 240.0)
+                          w_in = t_in * t_in * 0.65
+                          r = r * (1.0 - w_in) + 40.0 * w_in
+                          g = g * (1.0 - w_in) + 185.0 * w_in
+                          b = b * (1.0 - w_in) + 255.0 * w_in
+                      rows.extend((int(r), int(g), int(b)))
+
+          def chunk(tag, data):
+              return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", zlib.crc32(tag + data) & 0xffffffff)
+
+          ihdr = struct.pack("!IIBBBBB", W, H, 8, 2, 0, 0, 0)
+          idat = zlib.compress(bytes(rows), level=6)
+          png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
+          with open("Assets.xcassets/AppIcon.appiconset/icon_1024.png", "wb") as f:
+              f.write(png)
+
+          p = "Sources/SpeedEngine.swift"
+          try:
+              s = open(p, encoding="utf-8").read()
+              if "import Combine" not in s:
+                  s = "import Foundation\nimport Combine\n" + s
+                  open(p, "w", encoding="utf-8").write(s)
+          except FileNotFoundError:
+              pass
+          '
+
+          for f in icon.png icon.jpg icon.jpeg IMG_3862.jpeg IMG_3862.jpg IMG_3862.png; do
+            if [ -f "$f" ]; then
+              sips -s format png -z 1024 1024 "$f" --out Assets.xcassets/AppIcon.appiconset/icon_1024.png
+              break
+            fi
+          done
+
+      - name: Generate Xcode Project with XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen generate
+
+      - name: Build Unsigned IPA
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project SpeedPulse.xcodeproj \
+            -scheme SpeedPulse \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/SpeedPulse.app Payload/
+          zip -r -y SpeedPulse-unsigned.ipa Payload
+
+      - name: Upload Unsigned IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpeedPulse-unsigned-ipa
+          path: SpeedPulse-unsigned.ipa
+          if-no-files-found: error
