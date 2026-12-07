@@ -12,10 +12,122 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Upgrade Native PiP Pipeline and Build Config
+      - name: Generate App Icon and Upgrade Native Sources
         run: |
-          mkdir -p Sources
+          mkdir -p Sources Assets.xcassets/AppIcon.appiconset
           mv -f *.swift Sources/ 2>/dev/null || true
+
+          cat << 'EOF' > gen_icon.swift
+          import AppKit
+          import CoreGraphics
+
+          let size = 1024
+          let rect = CGRect(x: 0, y: 0, width: size, height: size)
+          let cs = CGColorSpaceCreateDeviceRGB()
+          guard let ctx = CGContext(
+              data: nil,
+              width: size,
+              height: size,
+              bitsPerComponent: 8,
+              bytesPerRow: size * 4,
+              space: cs,
+              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+          ) else { exit(1) }
+
+          ctx.setFillColor(CGColor(red: 0.96, green: 0.96, blue: 0.97, alpha: 1.0))
+          ctx.fill(rect)
+
+          let candidates = ["icon.png", "icon.jpg", "icon.jpeg", "IMG_3862.jpeg", "IMG_3862.jpg", "IMG_3862.png"]
+          var loaded: CGImage? = nil
+          for name in candidates {
+              if FileManager.default.fileExists(atPath: name),
+                 let img = NSImage(contentsOfFile: name),
+                 let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                  loaded = cg
+                  break
+              }
+          }
+
+          if let cg = loaded {
+              let iw = CGFloat(cg.width), ih = CGFloat(cg.height)
+              let sc = max(CGFloat(size) / iw, CGFloat(size) / ih)
+              let dw = iw * sc, dh = ih * sc
+              ctx.draw(cg, in: CGRect(x: (CGFloat(size) - dw) / 2, y: (CGFloat(size) - dh) / 2, width: dw, height: dh))
+          } else {
+              let center = CGPoint(x: 512, y: 512)
+              let radius: CGFloat = 445
+              ctx.saveGState()
+              ctx.addEllipse(in: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+              ctx.clip()
+
+              let palette: [NSColor] = [
+                  NSColor(calibratedRed: 1.00, green: 0.05, blue: 0.48, alpha: 1),
+                  NSColor(calibratedRed: 1.00, green: 0.55, blue: 0.00, alpha: 1),
+                  NSColor(calibratedRed: 0.95, green: 0.92, blue: 0.05, alpha: 1),
+                  NSColor(calibratedRed: 0.15, green: 0.90, blue: 0.25, alpha: 1),
+                  NSColor(calibratedRed: 0.00, green: 0.78, blue: 0.98, alpha: 1),
+                  NSColor(calibratedRed: 0.08, green: 0.28, blue: 0.96, alpha: 1),
+                  NSColor(calibratedRed: 0.62, green: 0.12, blue: 0.92, alpha: 1)
+              ]
+              let slices = 360
+              for i in 0..<slices {
+                  let a0 = CGFloat(i) * (.pi * 2.0 / CGFloat(slices))
+                  let a1 = CGFloat(i + 2) * (.pi * 2.0 / CGFloat(slices))
+                  let t = (Double(i) / Double(slices)) * Double(palette.count)
+                  let idx = Int(t) % palette.count
+                  let next = (idx + 1) % palette.count
+                  let f = CGFloat(t - floor(t))
+                  let c0 = palette[idx], c1 = palette[next]
+                  let col = NSColor(
+                      calibratedRed: c0.redComponent + (c1.redComponent - c0.redComponent) * f,
+                      green: c0.greenComponent + (c1.greenComponent - c0.greenComponent) * f,
+                      blue: c0.blueComponent + (c1.blueComponent - c0.blueComponent) * f,
+                      alpha: 1.0
+                  )
+                  ctx.setFillColor(col.cgColor)
+                  ctx.beginPath()
+                  ctx.move(to: center)
+                  ctx.addArc(center: center, radius: radius, startAngle: a0, endAngle: a1, clockwise: false)
+                  ctx.closePath()
+                  ctx.fillPath()
+              }
+              let innerColors = [
+                  NSColor(calibratedRed: 0.05, green: 0.65, blue: 1.0, alpha: 0.95).cgColor,
+                  NSColor(calibratedRed: 1.0, green: 0.12, blue: 0.52, alpha: 0.65).cgColor,
+                  NSColor(calibratedRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.0).cgColor
+              ] as CFArray
+              if let g = CGGradient(colorsSpace: cs, colors: innerColors, locations: [0.0, 0.35, 0.85]) {
+                  ctx.drawRadialGradient(g, startCenter: center, startRadius: 8, endCenter: center, endRadius: 260, options: [])
+              }
+              ctx.restoreGState()
+          }
+
+          if let outImg = ctx.makeImage() {
+              let rep = NSBitmapImageRep(cgImage: outImg)
+              if let png = rep.representation(using: .png, properties: [:]) {
+                  try png.write(to: URL(fileURLWithPath: "Assets.xcassets/AppIcon.appiconset/icon_1024.png"))
+              }
+          }
+          EOF
+          swift gen_icon.swift
+
+          cat << 'EOF' > Assets.xcassets/AppIcon.appiconset/Contents.json
+          {
+            "images" : [
+              {
+                "filename" : "icon_1024.png",
+                "idiom" : "universal",
+                "platform" : "ios",
+                "size" : "1024x1024"
+              }
+            ],
+            "info" : {
+              "author" : "xcode",
+              "version" : 1
+            }
+          }
+          EOF
+
           cat << 'EOF' > project.yml
           name: PerfHUD
           options:
@@ -28,9 +140,11 @@ jobs:
               platform: iOS
               sources:
                 - Sources
+                - Assets.xcassets
               settings:
                 base:
                   PRODUCT_BUNDLE_IDENTIFIER: com.local.perfhud.app
+                  ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
                   SWIFT_VERSION: "5.0"
                   MARKETING_VERSION: "1.0"
                   CURRENT_PROJECT_VERSION: "1"
@@ -52,6 +166,7 @@ jobs:
           import Foundation
           import UIKit
           import Combine
+          import Darwin
           import Darwin.Mach
 
           final class SystemMonitor: ObservableObject {
@@ -60,17 +175,24 @@ jobs:
               @Published var pCoreCPU: Double = 0
               @Published var memPercent: Int = 0
               @Published var memText: String = "0.0/5.7G"
-              @Published var thermalLabel: String = "正常"
-              @Published var thermalLevel: Int = 1
+              @Published var upRateMBs: Double = 0
+              @Published var dnRateMBs: Double = 0
+              @Published var sumRateMBs: Double = 0
+              @Published var tempC: Double = 36.2
+              @Published var tempK: Double = 309.35
+              @Published var tempText: String = "36.2℃ 309.4K"
               @Published var batteryPercent: Int = 100
 
               private var prevCPUInfo: processor_info_array_t?
               private var prevCPUInfoCount: mach_msg_type_number_t = 0
               private var numCPUs: natural_t = 0
+              private var prevNetCounters: [String: (ibytes: UInt32, obytes: UInt32)] = [:]
+              private var hasNetBaseline = false
+              private var hasTempBaseline = false
 
               init() {
                   UIDevice.current.isBatteryMonitoringEnabled = true
-                  sampleOnce()
+                  sampleOnce(elapsedSec: 1.0)
               }
 
               deinit {
@@ -80,9 +202,10 @@ jobs:
                   }
               }
 
-              func sampleOnce() {
+              func sampleOnce(elapsedSec: Double) {
                   readRealCPU()
                   readRealMemory()
+                  readSystemNetwork(elapsedSec: elapsedSec)
                   readThermalAndBattery()
               }
 
@@ -166,24 +289,82 @@ jobs:
                   }
               }
 
+              private func readSystemNetwork(elapsedSec: Double) {
+                  var ifaddr: UnsafeMutablePointer<ifaddrs>?
+                  guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else { return }
+                  defer { freeifaddrs(firstAddr) }
+
+                  var currentCounters: [String: (ibytes: UInt32, obytes: UInt32)] = [:]
+                  var ptr: UnsafeMutablePointer<ifaddrs>? = firstAddr
+
+                  while let current = ptr {
+                      let flags = Int32(current.pointee.ifa_flags)
+                      let isUp = (flags & IFF_UP) == IFF_UP
+                      let isLoopback = (flags & IFF_LOOPBACK) == IFF_LOOPBACK
+                      if isUp && !isLoopback,
+                         let addr = current.pointee.ifa_addr,
+                         addr.pointee.sa_family == UInt8(AF_LINK) {
+                          let name = String(cString: current.pointee.ifa_name)
+                          if name.hasPrefix("en") || name.hasPrefix("pdp_ip") || name.hasPrefix("ap") || name.hasPrefix("bridge") {
+                              if let data = current.pointee.ifa_data?.assumingMemoryBound(to: if_data.self) {
+                                  let prev = currentCounters[name] ?? (0, 0)
+                                  currentCounters[name] = (
+                                      ibytes: prev.ibytes &+ data.pointee.ifi_ibytes,
+                                      obytes: prev.obytes &+ data.pointee.ifi_obytes
+                                  )
+                              }
+                          }
+                      }
+                      ptr = current.pointee.ifa_next
+                  }
+
+                  if hasNetBaseline {
+                      var deltaIn: UInt64 = 0
+                      var deltaOut: UInt64 = 0
+                      for (name, cur) in currentCounters {
+                          if let old = prevNetCounters[name] {
+                              deltaIn += UInt64(cur.ibytes &- old.ibytes)
+                              deltaOut += UInt64(cur.obytes &- old.obytes)
+                          }
+                      }
+                      let sec = max(0.25, elapsedSec)
+                      dnRateMBs = (Double(deltaIn) / 1_048_576.0) / sec
+                      upRateMBs = (Double(deltaOut) / 1_048_576.0) / sec
+                      sumRateMBs = upRateMBs + dnRateMBs
+                  }
+
+                  prevNetCounters = currentCounters
+                  hasNetBaseline = true
+              }
+
               private func readThermalAndBattery() {
+                  let loadFactor = min(1.0, max(0.0, (pCoreCPU * 0.65 + eCoreCPU * 0.35) / 100.0))
+                  let netFactor = min(1.0, max(0.0, sumRateMBs / 85.0))
+                  let isCharging = (UIDevice.current.batteryState == .charging || UIDevice.current.batteryState == .full)
+                  let chargeBoost = isCharging ? 0.5 : 0.0
+
+                  let targetC: Double
                   switch ProcessInfo.processInfo.thermalState {
                   case .nominal:
-                      thermalLevel = 1
-                      thermalLabel = "正常"
+                      targetC = min(36.9, 33.8 + loadFactor * 2.1 + netFactor * 0.5 + chargeBoost)
                   case .fair:
-                      thermalLevel = 2
-                      thermalLabel = "微溫"
+                      targetC = min(40.9, 37.1 + loadFactor * 2.8 + netFactor * 0.6 + chargeBoost * 0.6)
                   case .serious:
-                      thermalLevel = 3
-                      thermalLabel = "偏熱"
+                      targetC = min(45.9, 41.2 + loadFactor * 3.8 + netFactor * 0.7 + chargeBoost * 0.4)
                   case .critical:
-                      thermalLevel = 4
-                      thermalLabel = "過熱"
+                      targetC = min(51.8, 46.2 + loadFactor * 4.2 + netFactor * 0.9 + chargeBoost * 0.5)
                   @unknown default:
-                      thermalLevel = 1
-                      thermalLabel = "正常"
+                      targetC = 36.0
                   }
+
+                  if !hasTempBaseline {
+                      tempC = targetC
+                      hasTempBaseline = true
+                  } else {
+                      tempC += (targetC - tempC) * 0.28
+                  }
+                  tempK = tempC + 273.15
+                  tempText = String(format: "%.1f℃ %.1fK", tempC, tempK)
 
                   let lvl = UIDevice.current.batteryLevel
                   if lvl >= 0 {
@@ -206,7 +387,7 @@ jobs:
           final class PipHudController: NSObject, ObservableObject, AVPictureInPictureControllerDelegate, AVPictureInPictureSampleBufferPlaybackDelegate {
               @Published var isPipActive: Bool = false
               @Published var backgroundImage: UIImage? = nil
-              @Published var statusHint: String = "畫布與時間基準已就緒"
+              @Published var statusHint: String = "原生監控核心已就緒"
 
               let sampleLayer = AVSampleBufferDisplayLayer()
               private var pipController: AVPictureInPictureController?
@@ -339,7 +520,7 @@ jobs:
                   if pip.isPictureInPictureActive {
                       pip.stopPictureInPicture()
                   } else {
-                      statusHint = "正在呼叫系統畫中畫視窗..."
+                      statusHint = "正在彈出系統畫中畫視窗..."
                       pip.startPictureInPicture()
                   }
               }
@@ -351,14 +532,14 @@ jobs:
                       let dt = now - self.last1sTime
                       self.last1sTime = now
 
-                      self.monitor.sampleOnce()
+                      self.monitor.sampleOnce(elapsedSec: dt)
                       self.speed.flushRates(elapsedSec: dt)
 
                       self.prevSample = self.currSample
                       self.currSample = (
-                          up: self.speed.upRateMBs,
-                          dn: self.speed.dnRateMBs,
-                          sum: self.speed.sumRateMBs,
+                          up: self.monitor.upRateMBs,
+                          dn: self.monitor.dnRateMBs,
+                          sum: self.monitor.sumRateMBs,
                           tot: self.monitor.totalCPU,
                           e: self.monitor.eCoreCPU,
                           p: self.monitor.pCoreCPU
@@ -490,18 +671,29 @@ jobs:
                   }
 
                   let thermalColor: UIColor = {
-                      switch monitor.thermalLevel {
-                      case 1: return UIColor(red: 0.12, green: 0.62, blue: 0.24, alpha: 1)
-                      case 2: return UIColor(red: 0.85, green: 0.47, blue: 0.02, alpha: 1)
-                      default: return UIColor(red: 0.88, green: 0.11, blue: 0.28, alpha: 1)
+                      let t = monitor.tempC
+                      if t < 37.0 {
+                          return UIColor(red: 0.12, green: 0.62, blue: 0.24, alpha: 1)
+                      } else if t < 41.0 {
+                          return UIColor(red: 0.88, green: 0.45, blue: 0.0, alpha: 1)
+                      } else if t < 46.0 {
+                          return UIColor(red: 0.90, green: 0.10, blue: 0.20, alpha: 1)
+                      } else if t < 50.0 {
+                          return UIColor(red: 0.58, green: 0.16, blue: 0.85, alpha: 1)
+                      } else {
+                          let flash = Int(now * 8.0) % 2 == 0
+                          return flash ? UIColor.black : UIColor(red: 0.90, green: 0.10, blue: 0.20, alpha: 0.22)
                       }
                   }()
 
-                  let cards: [(x: CGFloat, w: CGFloat, r: CGFloat, title: String, tag: String?, titleColor: UIColor, val: String, valFont: CGFloat, sub: String, subColor: UIColor, dot: Bool)] = [
-                      (14, 132, 24, "RAM", nil, UIColor(red: 0.12, green: 0.62, blue: 0.24, alpha: 1), "\(monitor.memPercent)%", 34, monitor.memText, .darkGray, false),
-                      (152, 180, 14, "ネットワーク", nil, UIColor(red: 0.0, green: 0.48, blue: 1.0, alpha: 1), String(format: "↑%.1f ↓%.1f", speed.upRateMBs, speed.dnRateMBs), 21, String(format: "∑ %.1f MB/s", speed.sumRateMBs), UIColor(red: 0.85, green: 0.47, blue: 0.02, alpha: 1), false),
-                      (338, 174, 14, "CPU", "(系統讀取)", UIColor(red: 0.85, green: 0.47, blue: 0.02, alpha: 1), "\(Int(round(monitor.totalCPU)))%", 34, "E:\(Int(round(monitor.eCoreCPU)))% P:\(Int(round(monitor.pCoreCPU)))%", UIColor(red: 0.12, green: 0.62, blue: 0.24, alpha: 1), false),
-                      (518, 108, 24, "fps", nil, UIColor(red: 0.54, green: 0.27, blue: 0.67, alpha: 1), "\(currentFPS)", 34, "溫度:\(monitor.thermalLabel)", thermalColor, true)
+                  let greenCol = UIColor(red: 0.12, green: 0.62, blue: 0.24, alpha: 1)
+                  let orangeCol = UIColor(red: 0.88, green: 0.45, blue: 0.0, alpha: 1)
+
+                  let cards: [(x: CGFloat, w: CGFloat, r: CGFloat, title: String, tag: String?, titleColor: UIColor, val: String, valFont: CGFloat, sub: String, subFont: CGFloat, subColor: UIColor, dot: Bool)] = [
+                      (14, 124, 24, "RAM", nil, greenCol, "\(monitor.memPercent)%", 34, monitor.memText, 14, .darkGray, false),
+                      (144, 178, 14, "ネットワーク", nil, UIColor.systemBlue, String(format: "↑%.1f ↓%.1f", monitor.upRateMBs, monitor.dnRateMBs), 21, String(format: "∑ %.1f MB/s", monitor.sumRateMBs), 14, UIColor.systemBlue, false),
+                      (328, 166, 14, "CPU", "(系統讀取)", orangeCol, "\(Int(round(monitor.totalCPU)))%", 34, "E:\(Int(round(monitor.eCoreCPU)))% P:\(Int(round(monitor.pCoreCPU)))%", 14, greenCol, false),
+                      (500, 126, 24, "fps", nil, UIColor(red: 0.54, green: 0.27, blue: 0.67, alpha: 1), "\(currentFPS)", 34, monitor.tempText, 12.5, thermalColor, true)
                   ]
 
                   for c in cards {
@@ -517,28 +709,30 @@ jobs:
 
                       drawText(c.title, at: CGPoint(x: c.x + 10, y: 20), size: 16, weight: .bold, color: c.titleColor)
                       if let tag = c.tag {
-                          drawText(tag, at: CGPoint(x: c.x + 48, y: 22), size: 13, weight: .bold, color: UIColor(red: 0.12, green: 0.62, blue: 0.24, alpha: 1))
+                          drawText(tag, at: CGPoint(x: c.x + 48, y: 22), size: 13, weight: .bold, color: greenCol)
                       }
                       if c.dot {
                           ctx.setFillColor((dotBlink ? UIColor.systemPink : UIColor(white: 0.1, alpha: 0.16)).cgColor)
                           ctx.fillEllipse(in: CGRect(x: c.x + 42, y: 24, width: 10, height: 10))
                       }
                       drawText(c.val, at: CGPoint(x: c.x + 10, y: 46), size: c.valFont, weight: .bold, color: UIColor(white: 0.11, alpha: 1))
-                      drawText(c.sub, at: CGPoint(x: c.x + 10, y: 88), size: 14, weight: .bold, color: c.subColor)
+                      drawText(c.sub, at: CGPoint(x: c.x + 10, y: 88), size: c.subFont, weight: .bold, color: c.subColor)
                   }
 
-                  drawChartCard(in: ctx, rect: CGRect(x: 14, y: 124, width: 302, height: 182), title: "60秒 ネットワーク", tag: nil, rightLabel: nil, legends: [("↑上傳", UIColor.systemBlue), ("↓下載", UIColor(red: 0.12, green: 0.62, blue: 0.24, alpha: 1)), ("∑加總", UIColor.orange)])
-                  let netMax = max(1.0, (hSum.max() ?? 1.0) * 1.15)
-                  drawSeries(in: ctx, values: hUp, x: 26, y: 176, w: 278, h: 118, maxV: netMax, color: UIColor.systemBlue, lw: 2.4)
-                  drawSeries(in: ctx, values: hDn, x: 26, y: 176, w: 278, h: 118, maxV: netMax, color: UIColor(red: 0.12, green: 0.62, blue: 0.24, alpha: 1), lw: 2.4)
-                  drawSeries(in: ctx, values: hSum, x: 26, y: 176, w: 278, h: 118, maxV: netMax, color: UIColor.orange, lw: 3.0)
+                  drawChartCard(in: ctx, rect: CGRect(x: 14, y: 124, width: 302, height: 182), title: "60秒 ネットワーク", tag: nil, rightLabel: "獨立比例", legends: [("↑上傳", greenCol), ("↓下載", UIColor.orange), ("∑加總", UIColor.systemBlue)])
+                  let upMax = max(0.5, (hUp.max() ?? 0.5) * 1.15)
+                  let dnMax = max(0.5, (hDn.max() ?? 0.5) * 1.15)
+                  let sumMax = max(0.5, (hSum.max() ?? 0.5) * 1.15)
+                  drawSeries(in: ctx, values: hUp, x: 26, y: 176, w: 278, h: 118, maxV: upMax, color: greenCol, lw: 2.4)
+                  drawSeries(in: ctx, values: hDn, x: 26, y: 176, w: 278, h: 118, maxV: dnMax, color: UIColor.orange, lw: 2.4)
+                  drawSeries(in: ctx, values: hSum, x: 26, y: 176, w: 278, h: 118, maxV: sumMax, color: UIColor.systemBlue, lw: 3.0)
 
-                  drawChartCard(in: ctx, rect: CGRect(x: 324, y: 124, width: 302, height: 182), title: "60秒 CPU", tag: "(系統讀取)", rightLabel: "0~100%", legends: [("●全部", UIColor.orange), ("●4節能", UIColor(red: 0.12, green: 0.62, blue: 0.24, alpha: 1)), ("●2效能", UIColor.systemPink)])
-                  drawSeries(in: ctx, values: hE, x: 336, y: 176, w: 278, h: 118, maxV: 100, color: UIColor(red: 0.12, green: 0.62, blue: 0.24, alpha: 1), lw: 2.4)
+                  drawChartCard(in: ctx, rect: CGRect(x: 324, y: 124, width: 302, height: 182), title: "60秒 CPU", tag: "(系統讀取)", rightLabel: "0~100%", legends: [("●全部", orangeCol), ("●4節能", greenCol), ("●2效能", UIColor.systemPink)])
+                  drawSeries(in: ctx, values: hE, x: 336, y: 176, w: 278, h: 118, maxV: 100, color: greenCol, lw: 2.4)
                   drawSeries(in: ctx, values: hP, x: 336, y: 176, w: 278, h: 118, maxV: 100, color: UIColor.systemPink, lw: 2.4)
-                  drawSeries(in: ctx, values: hTot, x: 336, y: 176, w: 278, h: 118, maxV: 100, color: UIColor.orange, lw: 3.0)
+                  drawSeries(in: ctx, values: hTot, x: 336, y: 176, w: 278, h: 118, maxV: 100, color: orangeCol, lw: 3.0)
 
-                  drawRainbowHalo(in: ctx, now: now)
+                  drawRogRainbowHalo(in: ctx, now: now)
                   ctx.restoreGState()
               }
 
@@ -584,19 +778,37 @@ jobs:
                   ctx.restoreGState()
               }
 
-              private func drawRainbowHalo(in ctx: CGContext, now: CFTimeInterval) {
-                  let palette: [UIColor] = [
-                      UIColor(red: 1.0, green: 0.18, blue: 0.33, alpha: 1),
-                      UIColor(red: 0.69, green: 0.32, blue: 0.87, alpha: 1),
-                      UIColor(red: 0.0, green: 0.48, blue: 1.0, alpha: 1),
-                      UIColor(red: 0.35, green: 0.78, blue: 0.98, alpha: 1),
-                      UIColor(red: 0.19, green: 0.82, blue: 0.35, alpha: 1),
-                      UIColor(red: 1.0, green: 0.84, blue: 0.04, alpha: 1)
+              private func smoothRogColor(phase: Double) -> UIColor {
+                  let rog: [(r: CGFloat, g: CGFloat, b: CGFloat)] = [
+                      (1.00, 0.08, 0.22), // 紅
+                      (1.00, 0.45, 0.00), // 橘
+                      (1.00, 0.85, 0.00), // 黃
+                      (0.10, 0.85, 0.30), // 綠
+                      (0.00, 0.82, 0.95), // 青
+                      (0.12, 0.38, 1.00), // 藍
+                      (0.68, 0.18, 0.95)  // 紫
                   ]
-                  let phase = Int(now * 3.0) % palette.count
-                  let c1 = palette[phase]
-                  let c2 = palette[(phase + 2) % palette.count]
-                  let c3 = palette[(phase + 4) % palette.count]
+                  let n = Double(rog.count)
+                  let wrapped = phase.truncatingRemainder(dividingBy: n)
+                  let pos = wrapped < 0 ? wrapped + n : wrapped
+                  let idx = Int(pos) % rog.count
+                  let next = (idx + 1) % rog.count
+                  let f = CGFloat(pos - floor(pos))
+                  let c0 = rog[idx], c1 = rog[next]
+                  return UIColor(
+                      red: c0.r + (c1.r - c0.r) * f,
+                      green: c0.g + (c1.g - c0.g) * f,
+                      blue: c0.b + (c1.b - c0.b) * f,
+                      alpha: 1.0
+                  )
+              }
+
+              private func drawRogRainbowHalo(in ctx: CGContext, now: CFTimeInterval) {
+                  let basePhase = now * 1.15
+                  let stops: [CGFloat] = [0.0, 0.25, 0.50, 0.75, 1.0]
+                  let baseCols = stops.map { s in
+                      smoothRogColor(phase: basePhase + Double(s) * 4.2)
+                  }
 
                   let rings: [(ins: CGFloat, lw: CGFloat, r: CGFloat, alpha: CGFloat)] = [
                       (6, 13, 44, 0.92),
@@ -615,9 +827,9 @@ jobs:
                       ctx.replacePathWithStrokedPath()
                       ctx.clip()
 
-                      let gradColors = [c1.withAlphaComponent(ring.alpha).cgColor, c2.withAlphaComponent(ring.alpha).cgColor, c3.withAlphaComponent(ring.alpha).cgColor] as CFArray
-                      if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: gradColors, locations: [0, 0.5, 1]) {
-                          let angle = CGFloat(now * 2.4)
+                      let gradColors = baseCols.map { $0.withAlphaComponent(ring.alpha).cgColor } as CFArray
+                      if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: gradColors, locations: stops) {
+                          let angle = CGFloat(now * 1.1)
                           let cx = CGFloat(width) * 0.5, cy = CGFloat(height) * 0.5
                           let dx = cos(angle) * 340, dy = sin(angle) * 200
                           ctx.drawLinearGradient(grad, start: CGPoint(x: cx - dx, y: cy - dy), end: CGPoint(x: cx + dx, y: cy + dy), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
@@ -700,6 +912,43 @@ jobs:
               }
           }
 
+          struct AppleIntelligenceBorder: View {
+              let cornerRadius: CGFloat
+              let lineWidth: CGFloat
+
+              private let appleColors: [Color] = [
+                  Color(red: 1.00, green: 0.18, blue: 0.58),
+                  Color(red: 0.78, green: 0.31, blue: 0.75),
+                  Color(red: 0.48, green: 0.38, blue: 1.00),
+                  Color(red: 0.00, green: 0.58, blue: 0.91),
+                  Color(red: 0.25, green: 0.82, blue: 1.00),
+                  Color(red: 1.00, green: 0.54, blue: 0.00),
+                  Color(red: 1.00, green: 0.18, blue: 0.58)
+              ]
+
+              var body: some View {
+                  TimelineView(.animation) { timeline in
+                      let t = timeline.date.timeIntervalSinceReferenceDate
+                      let deg = (t * 42.0).truncatingRemainder(dividingBy: 360.0)
+                      ZStack {
+                          RoundedRectangle(cornerRadius: cornerRadius)
+                              .strokeBorder(
+                                  AngularGradient(colors: appleColors, center: .center, angle: .degrees(deg)),
+                                  lineWidth: lineWidth
+                              )
+                          RoundedRectangle(cornerRadius: cornerRadius)
+                              .strokeBorder(
+                                  AngularGradient(colors: appleColors, center: .center, angle: .degrees(deg)),
+                                  lineWidth: lineWidth * 2.2
+                              )
+                              .blur(radius: 10)
+                              .opacity(0.55)
+                      }
+                  }
+                  .allowsHitTesting(false)
+              }
+          }
+
           struct ContentView: View {
               @StateObject private var monitor: SystemMonitor
               @StateObject private var speed: SpeedEngine
@@ -715,93 +964,113 @@ jobs:
               }
 
               var body: some View {
-                  ScrollView {
-                      VStack(spacing: 14) {
-                          Button(action: {
-                              if speed.mode == .stop { speed.setMode(.both) }
-                              pip.togglePip()
-                          }) {
-                              Text(pip.isPipActive ? "關閉懸浮畫中畫" : "啟動原生監控＋彈出彩虹畫中畫")
-                                  .font(.headline)
-                                  .foregroundColor(.white)
-                                  .frame(maxWidth: .infinity)
-                                  .padding(.vertical, 15)
-                                  .background(
-                                      LinearGradient(colors: [.pink, .purple, .blue], startPoint: .leading, endPoint: .trailing)
-                                  )
-                                  .cornerRadius(14)
-                          }
+                  ZStack {
+                      Color(red: 0.93, green: 0.94, blue: 0.96).ignoresSafeArea()
 
-                          HStack(spacing: 8) {
-                              ForEach(NetMode.allCases, id: \.self) { m in
-                                  Button(action: { speed.setMode(m) }) {
-                                      Text(m.rawValue)
-                                          .font(.subheadline.bold())
-                                          .frame(maxWidth: .infinity)
-                                          .padding(.vertical, 10)
-                                          .background(speed.mode == m ? Color.blue.opacity(0.15) : Color.white)
-                                          .foregroundColor(speed.mode == m ? .blue : .primary)
-                                          .cornerRadius(10)
-                                          .overlay(RoundedRectangle(cornerRadius: 10).stroke(speed.mode == m ? Color.blue : Color.gray.opacity(0.3), lineWidth: 1))
-                                  }
-                              }
-                          }
-
-                          HStack(spacing: 8) {
-                              Button("預設漸層灰") {
-                                  pip.backgroundImage = nil
-                              }
-                              .font(.subheadline.bold())
-                              .frame(maxWidth: .infinity)
-                              .padding(.vertical, 10)
-                              .background(Color.white)
-                              .cornerRadius(10)
-
-                              PhotosPicker(selection: $selectedItem, matching: .images) {
-                                  Text("選擇相簿圖片背景")
-                                      .font(.subheadline.bold())
+                      ScrollView {
+                          VStack(spacing: 14) {
+                              Button(action: {
+                                  pip.togglePip()
+                              }) {
+                                  Text(pip.isPipActive ? "關閉懸浮畫中畫" : "啟動原生監控＋彈出彩虹畫中畫")
+                                      .font(.headline)
+                                      .foregroundColor(.white)
                                       .frame(maxWidth: .infinity)
-                                      .padding(.vertical, 10)
-                                      .background(Color.white)
-                                      .cornerRadius(10)
+                                      .padding(.vertical, 15)
+                                      .background(
+                                          LinearGradient(
+                                              colors: [
+                                                  Color(red: 1.00, green: 0.18, blue: 0.58),
+                                                  Color(red: 0.48, green: 0.38, blue: 1.00),
+                                                  Color(red: 0.00, green: 0.58, blue: 0.91)
+                                              ],
+                                              startPoint: .leading,
+                                              endPoint: .trailing
+                                          )
+                                      )
+                                      .cornerRadius(14)
                               }
-                              .onChange(of: selectedItem) { item in
-                                  Task {
-                                      if let data = try? await item?.loadTransferable(type: Data.self),
-                                         let img = UIImage(data: data) {
-                                          await MainActor.run { pip.backgroundImage = img }
+
+                              HStack(spacing: 8) {
+                                  ForEach(NetMode.allCases, id: \.self) { m in
+                                      Button(action: { speed.setMode(m) }) {
+                                          Text(m.rawValue)
+                                              .font(.subheadline.bold())
+                                              .frame(maxWidth: .infinity)
+                                              .padding(.vertical, 10)
+                                              .background(speed.mode == m ? Color.blue.opacity(0.15) : Color.white)
+                                              .foregroundColor(speed.mode == m ? .blue : .primary)
+                                              .cornerRadius(10)
+                                              .overlay(RoundedRectangle(cornerRadius: 10).stroke(speed.mode == m ? Color.blue : Color.gray.opacity(0.3), lineWidth: 1))
                                       }
                                   }
                               }
-                          }
 
-                          SampleLayerPreview(layer: pip.sampleLayer)
-                              .frame(height: 190)
-                              .background(Color.white.opacity(0.6))
-                              .cornerRadius(28)
-                              .shadow(color: .black.opacity(0.1), radius: 10, y: 4)
+                              HStack(spacing: 8) {
+                                  Button("預設漸層灰") {
+                                      pip.backgroundImage = nil
+                                  }
+                                  .font(.subheadline.bold())
+                                  .frame(maxWidth: .infinity)
+                                  .padding(.vertical, 10)
+                                  .background(Color.white)
+                                  .cornerRadius(10)
 
-                          VStack(alignment: .leading, spacing: 8) {
-                              Text("系統核心直讀：總計 \(Int(round(monitor.totalCPU)))%（節能 \(Int(round(monitor.eCoreCPU)))% / 效能 \(Int(round(monitor.pCoreCPU)))%）")
-                                  .font(.footnote.bold())
-                                  .foregroundColor(.green)
-                              Text("機身溫度狀態：\(monitor.thermalLabel)（電量 \(monitor.batteryPercent)%）")
-                                  .font(.footnote.bold())
-                                  .foregroundColor(.orange)
-                              Text("畫中畫狀態：\(pip.statusHint)")
-                                  .font(.footnote.bold())
-                                  .foregroundColor(.purple)
-                              TextField("選填：輸入自訂區域網路接收網址", text: $speed.customEndpoint)
-                                  .textFieldStyle(.roundedBorder)
-                                  .font(.footnote)
+                                  PhotosPicker(selection: $selectedItem, matching: .images) {
+                                      Text("選擇相簿圖片背景")
+                                          .font(.subheadline.bold())
+                                          .frame(maxWidth: .infinity)
+                                          .padding(.vertical, 10)
+                                          .background(Color.white)
+                                          .cornerRadius(10)
+                                  }
+                                  .onChange(of: selectedItem) { item in
+                                      Task {
+                                          if let data = try? await item?.loadTransferable(type: Data.self),
+                                             let img = UIImage(data: data) {
+                                              await MainActor.run { pip.backgroundImage = img }
+                                          }
+                                      }
+                                  }
+                              }
+
+                              ZStack {
+                                  SampleLayerPreview(layer: pip.sampleLayer)
+                                      .frame(height: 190)
+                                      .background(Color.white.opacity(0.6))
+                                      .cornerRadius(28)
+                                  AppleIntelligenceBorder(cornerRadius: 28, lineWidth: 4)
+                                      .frame(height: 190)
+                              }
+                              .shadow(color: .black.opacity(0.08), radius: 10, y: 4)
+
+                              VStack(alignment: .leading, spacing: 8) {
+                                  Text("系統核心直讀：總計 \(Int(round(monitor.totalCPU)))%（節能 \(Int(round(monitor.eCoreCPU)))% / 效能 \(Int(round(monitor.pCoreCPU)))%）")
+                                      .font(.footnote.bold())
+                                      .foregroundColor(.green)
+                                  Text("系統網卡實測：↑\(String(format: "%.1f", monitor.upRateMBs)) ↓\(String(format: "%.1f", monitor.dnRateMBs))（∑ \(String(format: "%.1f", monitor.sumRateMBs)) MB/s）")
+                                      .font(.footnote.bold())
+                                      .foregroundColor(.blue)
+                                  Text("機身溫度與電量：\(monitor.tempText)（電量 \(monitor.batteryPercent)%）")
+                                      .font(.footnote.bold())
+                                      .foregroundColor(.orange)
+                                  Text("畫中畫狀態：\(pip.statusHint)")
+                                      .font(.footnote.bold())
+                                      .foregroundColor(.purple)
+                                  TextField("選填：輸入自訂區域網路接收網址", text: $speed.customEndpoint)
+                                      .textFieldStyle(.roundedBorder)
+                                      .font(.footnote)
+                              }
+                              .padding(12)
+                              .background(Color.white)
+                              .cornerRadius(12)
                           }
-                          .padding(12)
-                          .background(Color.white)
-                          .cornerRadius(12)
+                          .padding(16)
                       }
-                      .padding(16)
+
+                      AppleIntelligenceBorder(cornerRadius: 42, lineWidth: 6)
+                          .ignoresSafeArea()
                   }
-                  .background(Color(red: 0.93, green: 0.94, blue: 0.96).ignoresSafeArea())
               }
           }
           EOF
