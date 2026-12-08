@@ -56,6 +56,8 @@ jobs:
                   UILaunchScreen: {}
                   UIBackgroundModes:
                     - audio
+                  NSAppTransportSecurity:
+                    NSAllowsArbitraryLoads: true
                   UIApplicationSceneManifest:
                     UIApplicationSupportsMultipleScenes: false
                   UISupportedInterfaceOrientations:
@@ -76,7 +78,7 @@ jobs:
           struct PerfHUDApp: App {
               init() {
                   let session = AVAudioSession.sharedInstance()
-                  try? session.setCategory(.playback, mode: .moviePlayback, options: [.mixWithOthers])
+                  try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
                   try? session.setActive(true)
               }
 
@@ -98,12 +100,26 @@ jobs:
               @Published var pCoreUsage: Double = 0
               @Published var eCoreUsage: Double = 0
               @Published var totalCpuUsage: Double = 0
+              @Published var perCoreUsages: [Double] = []
+
               @Published var ramUsedGB: Double = 0
+              @Published var ramActiveGB: Double = 0
+              @Published var ramWiredGB: Double = 0
+              @Published var ramCompressedGB: Double = 0
               @Published var ramTotalGB: Double = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824.0
+
               @Published var fps: Double = 60
+              @Published var frameTimeMs: Double = 16.6
+              @Published var maxRefreshRate: Int = UIScreen.main.maximumFramesPerSecond
+
               @Published var thermalState: ProcessInfo.ThermalState = .nominal
+
               @Published var downBytesPerSec: Double = 0
               @Published var upBytesPerSec: Double = 0
+              @Published var peakDownBytesPerSec: Double = 0
+              @Published var peakUpBytesPerSec: Double = 0
+              @Published var sessionDownBytes: UInt64 = 0
+              @Published var sessionUpBytes: UInt64 = 0
               @Published var downHistory: [Double] = Array(repeating: 0, count: 60)
               @Published var upHistory: [Double] = Array(repeating: 0, count: 60)
 
@@ -131,13 +147,23 @@ jobs:
                   estimatedCelsius + 273.15
               }
 
-              var thermalText: String {
+              var thermalLabel: String {
                   switch thermalState {
-                  case .nominal: return "正常 (Nominal)"
-                  case .fair: return "微溫 (Fair)"
-                  case .serious: return "降頻警戒 (Serious)"
-                  case .critical: return "過熱保護 (Critical)"
+                  case .nominal: return "正常 Nominal"
+                  case .fair: return "微溫 Fair"
+                  case .serious: return "降頻警戒 Serious"
+                  case .critical: return "過熱保護 Critical"
                   @unknown default: return "未知"
+                  }
+              }
+
+              var thermalUIColor: UIColor {
+                  switch thermalState {
+                  case .nominal: return UIColor(red: 0.06, green: 0.62, blue: 0.45, alpha: 1.0)
+                  case .fair: return UIColor(red: 0.85, green: 0.55, blue: 0.05, alpha: 1.0)
+                  case .serious: return UIColor(red: 0.92, green: 0.32, blue: 0.08, alpha: 1.0)
+                  case .critical: return UIColor(red: 0.88, green: 0.12, blue: 0.18, alpha: 1.0)
+                  @unknown default: return UIColor.systemBlue
                   }
               }
 
@@ -147,6 +173,7 @@ jobs:
                   prevTxBytes = net.tx
                   lastSampleTime = Date().timeIntervalSince1970
                   _ = readCPU()
+                  sampleMemory()
 
                   displayLink = CADisplayLink(target: self, selector: #selector(onFrame(_:)))
                   displayLink?.add(to: .main, forMode: .common)
@@ -163,6 +190,15 @@ jobs:
                   displayLink = nil
               }
 
+              func resetStats() {
+                  peakDownBytesPerSec = 0
+                  peakUpBytesPerSec = 0
+                  sessionDownBytes = 0
+                  sessionUpBytes = 0
+                  downHistory = Array(repeating: 0, count: 60)
+                  upHistory = Array(repeating: 0, count: 60)
+              }
+
               @objc private func onFrame(_ link: CADisplayLink) {
                   if lastFrameTimestamp == 0 {
                       lastFrameTimestamp = link.timestamp
@@ -171,7 +207,9 @@ jobs:
                   frameCounter += 1
                   let elapsed = link.timestamp - lastFrameTimestamp
                   if elapsed >= 0.5 {
-                      fps = min(120.0, Double(frameCounter) / elapsed)
+                      let currentFps = min(Double(maxRefreshRate), Double(frameCounter) / elapsed)
+                      fps = currentFps
+                      frameTimeMs = currentFps > 0 ? (1000.0 / currentFps) : 0
                       frameCounter = 0
                       lastFrameTimestamp = link.timestamp
                   }
@@ -186,31 +224,40 @@ jobs:
                   pCoreUsage = cpu.pCore
                   eCoreUsage = cpu.eCore
                   totalCpuUsage = cpu.total
+                  perCoreUsages = cpu.cores
 
-                  ramUsedGB = readMemoryUsedGB()
+                  sampleMemory()
                   thermalState = ProcessInfo.processInfo.thermalState
 
                   let net = readNetworkBytes()
-                  let dRx = net.rx >= prevRxBytes ? Double(net.rx - prevRxBytes) / dt : 0
-                  let dTx = net.tx >= prevTxBytes ? Double(net.tx - prevTxBytes) / dt : 0
+                  let rawDown = net.rx >= prevRxBytes ? (net.rx - prevRxBytes) : 0
+                  let rawUp = net.tx >= prevTxBytes ? (net.tx - prevTxBytes) : 0
                   prevRxBytes = net.rx
                   prevTxBytes = net.tx
 
+                  sessionDownBytes &+= rawDown
+                  sessionUpBytes &+= rawUp
+
+                  let dRx = Double(rawDown) / dt
+                  let dTx = Double(rawUp) / dt
                   downBytesPerSec = dRx
                   upBytesPerSec = dTx
+                  if dRx > peakDownBytesPerSec { peakDownBytesPerSec = dRx }
+                  if dTx > peakUpBytesPerSec { peakUpBytesPerSec = dTx }
+
                   downHistory.append(dRx)
                   if downHistory.count > 60 { downHistory.removeFirst() }
                   upHistory.append(dTx)
                   if upHistory.count > 60 { upHistory.removeFirst() }
               }
 
-              private func readCPU() -> (pCore: Double, eCore: Double, total: Double) {
+              private func readCPU() -> (pCore: Double, eCore: Double, total: Double, cores: [Double]) {
                   var numCPUsU: natural_t = 0
                   var cpuInfo: processor_info_array_t?
                   var numCpuInfo: mach_msg_type_number_t = 0
                   let result = host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &numCPUsU, &cpuInfo, &numCpuInfo)
                   guard result == KERN_SUCCESS, let info = cpuInfo else {
-                      return (0, 0, 0)
+                      return (0, 0, 0, [])
                   }
                   defer {
                       let size = vm_size_t(Int(numCpuInfo) * MemoryLayout<integer_t>.stride)
@@ -243,16 +290,16 @@ jobs:
                   }
                   prevCpuTicks = currentTicks
 
-                  guard !coreLoads.isEmpty else { return (0, 0, 0) }
+                  guard !coreLoads.isEmpty else { return (0, 0, 0, []) }
                   let pCount = count >= 6 ? 2 : max(1, count / 2)
                   let eCount = max(1, count - pCount)
                   let eAvg = coreLoads.prefix(eCount).reduce(0, +) / Double(eCount)
                   let pAvg = coreLoads.suffix(pCount).reduce(0, +) / Double(pCount)
                   let tAvg = coreLoads.reduce(0, +) / Double(count)
-                  return (pAvg, eAvg, tAvg)
+                  return (pAvg, eAvg, tAvg, coreLoads)
               }
 
-              private func readMemoryUsedGB() -> Double {
+              private func sampleMemory() {
                   var stats = vm_statistics64()
                   var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.size / MemoryLayout<integer_t>.size)
                   let kr = withUnsafeMutablePointer(to: &stats) {
@@ -260,10 +307,15 @@ jobs:
                           host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count)
                       }
                   }
-                  guard kr == KERN_SUCCESS else { return 0 }
+                  guard kr == KERN_SUCCESS else { return }
                   let pageSize = Double(vm_kernel_page_size)
-                  let used = (Double(stats.active_count) + Double(stats.wire_count) + Double(stats.compressor_page_count)) * pageSize
-                  return used / 1_073_741_824.0
+                  let active = Double(stats.active_count) * pageSize / 1_073_741_824.0
+                  let wired = Double(stats.wire_count) * pageSize / 1_073_741_824.0
+                  let compressed = Double(stats.compressor_page_count) * pageSize / 1_073_741_824.0
+                  ramActiveGB = active
+                  ramWiredGB = wired
+                  ramCompressedGB = compressed
+                  ramUsedGB = active + wired + compressed
               }
 
               private func readNetworkBytes() -> (rx: UInt64, tx: UInt64) {
@@ -304,6 +356,7 @@ jobs:
           final class SpeedEngine: ObservableObject {
               @Published var mode: NetMode = .idle
               @Published var customEndpoint: String = ""
+              @Published var concurrency: Int = 3
 
               private var tasks: [URLSessionTask] = []
               private var isRunning = false
@@ -313,7 +366,7 @@ jobs:
                   let cfg = URLSessionConfiguration.ephemeral
                   cfg.timeoutIntervalForRequest = 15
                   cfg.timeoutIntervalForResource = 60
-                  cfg.httpMaximumConnectionsPerHost = 6
+                  cfg.httpMaximumConnectionsPerHost = 12
                   cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
                   self.session = URLSession(configuration: cfg)
               }
@@ -323,6 +376,15 @@ jobs:
                   stopWorkers()
                   if newMode != .idle {
                       startWorkers(for: newMode)
+                  }
+              }
+
+              func updateConcurrency(_ newCount: Int) {
+                  concurrency = newCount
+                  if mode != .idle {
+                      let current = mode
+                      stopWorkers()
+                      startWorkers(for: current)
                   }
               }
 
@@ -341,7 +403,7 @@ jobs:
                       let dlURL = (customURL?.scheme?.hasPrefix("http") == true)
                           ? customURL!
                           : URL(string: "https://speed.cloudflare.com/__down?bytes=25000000")!
-                      for _ in 0..<3 {
+                      for _ in 0..<concurrency {
                           spawnDownload(url: dlURL)
                       }
                   }
@@ -350,7 +412,8 @@ jobs:
                       let ulURL = (customURL?.scheme?.hasPrefix("http") == true)
                           ? customURL!
                           : URL(string: "https://speed.cloudflare.com/__up")!
-                      for _ in 0..<2 {
+                      let upCount = max(1, concurrency - 1)
+                      for _ in 0..<upCount {
                           spawnUpload(url: ulURL)
                       }
                   }
@@ -391,20 +454,51 @@ jobs:
           import AVFoundation
           import CoreMedia
           import CoreVideo
+          import Combine
 
           final class PipHudController: NSObject, ObservableObject, AVPictureInPictureControllerDelegate, AVPictureInPictureSampleBufferPlaybackDelegate {
               @Published var isPipActive = false
+              @Published var isPipPossible = false
+              @Published var statusHint = "就緒"
 
               let displayLayer = AVSampleBufferDisplayLayer()
               private var pipController: AVPictureInPictureController?
               private var renderTimer: Timer?
               private weak var monitor: SystemMonitor?
               private var phase: CGFloat = 0
+              private var cancellables = Set<AnyCancellable>()
+              private var isConfigured = false
 
               func setup(monitor: SystemMonitor) {
                   self.monitor = monitor
+                  guard !isConfigured else {
+                      enqueueFrame()
+                      return
+                  }
+                  isConfigured = true
+
                   displayLayer.videoGravity = .resizeAspect
-                  guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
+                  displayLayer.preventsDisplaySleepDuringVideoPlayback = false
+
+                  var timebase: CMTimebase?
+                  CMTimebaseCreateWithSourceClock(
+                      allocator: kCFAllocatorDefault,
+                      sourceClock: CMClockGetHostTimeClock(),
+                      timebaseOut: &timebase
+                  )
+                  if let tb = timebase {
+                      CMTimebaseSetTime(tb, time: .zero)
+                      CMTimebaseSetRate(tb, rate: 1.0)
+                      displayLayer.controlTimebase = tb
+                  }
+
+                  startRendering()
+
+                  guard AVPictureInPictureController.isPictureInPictureSupported() else {
+                      statusHint = "裝置不支援 PiP"
+                      return
+                  }
+
                   let source = AVPictureInPictureController.ContentSource(
                       sampleBufferDisplayLayer: displayLayer,
                       playbackDelegate: self
@@ -413,28 +507,49 @@ jobs:
                   controller.delegate = self
                   controller.canStartPictureInPictureAutomaticallyFromInline = true
                   self.pipController = controller
-                  startRendering()
+
+                  controller.publisher(for: \.isPictureInPicturePossible)
+                      .receive(on: DispatchQueue.main)
+                      .sink { [weak self] possible in
+                          self?.isPipPossible = possible
+                          if possible {
+                              self?.statusHint = "PiP 就緒"
+                          }
+                      }
+                      .store(in: &cancellables)
               }
 
               func togglePiP() {
-                  guard let pip = pipController else { return }
+                  let session = AVAudioSession.sharedInstance()
+                  try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+                  try? session.setActive(true)
+
+                  enqueueFrame()
+                  guard let pip = pipController else {
+                      statusHint = "PiP 尚未初始化"
+                      return
+                  }
                   if pip.isPictureInPictureActive {
                       pip.stopPictureInPicture()
                   } else {
-                      enqueueFrame()
-                      pip.startPictureInPicture()
+                      pip.invalidatePlaybackState()
+                      DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                          pip.startPictureInPicture()
+                      }
                   }
               }
 
               private func startRendering() {
                   renderTimer?.invalidate()
-                  renderTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+                  for _ in 0..<3 { enqueueFrame() }
+                  let t = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
                       self?.enqueueFrame()
                   }
-                  enqueueFrame()
+                  RunLoop.main.add(t, forMode: .common)
+                  renderTimer = t
               }
 
-              private func enqueueFrame() {
+              func enqueueFrame() {
                   guard let buffer = makeSampleBuffer() else { return }
                   if displayLayer.status == .failed {
                       displayLayer.flush()
@@ -443,23 +558,48 @@ jobs:
               }
 
               private func makeSampleBuffer() -> CMSampleBuffer? {
-                  let width = 480
-                  let height = 220
-                  phase += 0.08
+                  let width = 540
+                  let height = 270
+                  phase = (phase + 0.03).truncatingRemainder(dividingBy: 1.0)
 
                   let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: height))
                   let image = renderer.image { ctx in
+                      let cg = ctx.cgContext
                       let rect = CGRect(x: 0, y: 0, width: width, height: height)
-                      UIColor(red: 0.94, green: 0.98, blue: 1.0, alpha: 1.0).setFill()
-                      ctx.fill(rect)
 
-                      // 彩虹外框
-                      let hue = phase.truncatingRemainder(dividingBy: 1.0)
-                      let borderColor = UIColor(hue: hue, saturation: 0.85, brightness: 0.95, alpha: 1.0)
-                      let borderPath = UIBezierPath(roundedRect: rect.insetBy(dx: 4, dy: 4), cornerRadius: 22)
-                      borderPath.lineWidth = 6
-                      borderColor.setStroke()
-                      borderPath.stroke()
+                      // 純白到淺天藍漸層底色
+                      let cs = CGColorSpaceCreateDeviceRGB()
+                      let bgColors = [
+                          UIColor(red: 0.98, green: 0.99, blue: 1.0, alpha: 1.0).cgColor,
+                          UIColor(red: 0.88, green: 0.95, blue: 1.0, alpha: 1.0).cgColor
+                      ] as CFArray
+                      if let grad = CGGradient(colorsSpace: cs, colors: bgColors, locations: [0.0, 1.0]) {
+                          cg.drawLinearGradient(grad, start: .zero, end: CGPoint(x: width, y: height), options: [])
+                      }
+
+                      // 多色流動彩虹邊框
+                      let rainbowSegments = 36
+                      let borderRect = rect.insetBy(dx: 5, dy: 5)
+                      let perimeterPath = UIBezierPath(roundedRect: borderRect, cornerRadius: 24)
+                      perimeterPath.lineWidth = 7
+                      for i in 0..<rainbowSegments {
+                          let startFrac = CGFloat(i) / CGFloat(rainbowSegments)
+                          let endFrac = CGFloat(i + 1) / CGFloat(rainbowSegments)
+                          let hue = (startFrac + phase).truncatingRemainder(dividingBy: 1.0)
+                          let segColor = UIColor(hue: hue, saturation: 0.85, brightness: 0.96, alpha: 1.0)
+                          cg.saveGState()
+                          let sliceAngle1 = startFrac * 2 * .pi - .pi
+                          let sliceAngle2 = endFrac * 2 * .pi - .pi + 0.03
+                          let center = CGPoint(x: width / 2, y: height / 2)
+                          let wedge = UIBezierPath()
+                          wedge.move(to: center)
+                          wedge.addArc(withCenter: center, radius: 450, startAngle: sliceAngle1, endAngle: sliceAngle2, clockwise: true)
+                          wedge.close()
+                          wedge.addClip()
+                          segColor.setStroke()
+                          perimeterPath.stroke()
+                          cg.restoreGState()
+                      }
 
                       let m = monitor
                       let pCore = m?.pCoreUsage ?? 0
@@ -467,31 +607,50 @@ jobs:
                       let ramUsed = m?.ramUsedGB ?? 0
                       let ramTot = m?.ramTotalGB ?? 6
                       let fps = m?.fps ?? 60
-                      let tempC = m?.estimatedCelsius ?? 35.0
-                      let tempK = m?.estimatedKelvin ?? 308.15
+                      let tempC = m?.estimatedCelsius ?? 34.5
+                      let tempK = m?.estimatedKelvin ?? 307.65
+                      let tempColor = m?.thermalUIColor ?? UIColor.systemBlue
                       let downMB = (m?.downBytesPerSec ?? 0) / 1_048_576.0
                       let upMB = (m?.upBytesPerSec ?? 0) / 1_048_576.0
 
-                      let titleAttrs: [NSAttributedString.Key: Any] = [
-                          .font: UIFont.monospacedSystemFont(ofSize: 16, weight: .bold),
-                          .foregroundColor: UIColor(red: 0.08, green: 0.18, blue: 0.35, alpha: 1.0)
-                      ]
-                      let valAttrs: [NSAttributedString.Key: Any] = [
-                          .font: UIFont.monospacedSystemFont(ofSize: 15, weight: .semibold),
-                          .foregroundColor: UIColor(red: 0.12, green: 0.25, blue: 0.45, alpha: 1.0)
-                      ]
+                      let darkNavy = UIColor(red: 0.07, green: 0.17, blue: 0.34, alpha: 1.0)
+                      let subGray = UIColor(red: 0.32, green: 0.42, blue: 0.56, alpha: 1.0)
 
-                      NSString(string: String(format: "CPU P:%.0f%% E:%.0f%%   FPS %.0f", pCore, eCore, fps))
-                          .draw(at: CGPoint(x: 20, y: 18), withAttributes: titleAttrs)
+                      let headerFont = UIFont.monospacedSystemFont(ofSize: 17, weight: .bold)
+                      let bodyFont = UIFont.monospacedSystemFont(ofSize: 15, weight: .semibold)
+                      let smallFont = UIFont.monospacedSystemFont(ofSize: 13, weight: .bold)
 
-                      NSString(string: String(format: "RAM %.2f/%.1fGB   %.1f°C (%.1fK)", ramUsed, ramTot, tempC, tempK))
-                          .draw(at: CGPoint(x: 20, y: 48), withAttributes: valAttrs)
+                      // 第一列：CPU P-Core / E-Core + 進度條
+                      NSString(string: String(format: "P-Core %.0f%%", pCore))
+                          .draw(at: CGPoint(x: 22, y: 18), withAttributes: [.font: headerFont, .foregroundColor: darkNavy])
+                      drawMiniBar(ctx: cg, rect: CGRect(x: 155, y: 22, width: 105, height: 12), ratio: pCore / 100.0, fill: UIColor.systemIndigo)
 
-                      NSString(string: String(format: "↓ %.2f MB/s   ↑ %.2f MB/s", downMB, upMB))
-                          .draw(at: CGPoint(x: 20, y: 80), withAttributes: titleAttrs)
+                      NSString(string: String(format: "E-Core %.0f%%", eCore))
+                          .draw(at: CGPoint(x: 278, y: 18), withAttributes: [.font: headerFont, .foregroundColor: darkNavy])
+                      drawMiniBar(ctx: cg, rect: CGRect(x: 412, y: 22, width: 105, height: 12), ratio: eCore / 100.0, fill: UIColor.systemCyan)
 
-                      drawSparkline(ctx: ctx.cgContext, data: m?.downHistory ?? [], rect: CGRect(x: 20, y: 112, width: 210, height: 84), color: UIColor.systemBlue)
-                      drawSparkline(ctx: ctx.cgContext, data: m?.upHistory ?? [], rect: CGRect(x: 250, y: 112, width: 210, height: 84), color: UIColor.systemTeal)
+                      // 第二列：RAM 與 FPS
+                      NSString(string: String(format: "RAM %.2f/%.1fGB", ramUsed, ramTot))
+                          .draw(at: CGPoint(x: 22, y: 50), withAttributes: [.font: bodyFont, .foregroundColor: subGray])
+                      NSString(string: String(format: "FPS %.0f", fps))
+                          .draw(at: CGPoint(x: 225, y: 50), withAttributes: [.font: bodyFont, .foregroundColor: darkNavy])
+
+                      // 溫度變色膠囊標籤 (°C / K)
+                      let tempBadgeRect = CGRect(x: 325, y: 47, width: 192, height: 26)
+                      tempColor.withAlphaComponent(0.16).setFill()
+                      UIBezierPath(roundedRect: tempBadgeRect, cornerRadius: 8).fill()
+                      NSString(string: String(format: "%.1f°C / %.1fK", tempC, tempK))
+                          .draw(at: CGPoint(x: 335, y: 51), withAttributes: [.font: smallFont, .foregroundColor: tempColor])
+
+                      // 第三列：下載 / 上傳速率
+                      NSString(string: String(format: "↓ %.2f MB/s", downMB))
+                          .draw(at: CGPoint(x: 22, y: 86), withAttributes: [.font: headerFont, .foregroundColor: UIColor.systemBlue])
+                      NSString(string: String(format: "↑ %.2f MB/s", upMB))
+                          .draw(at: CGPoint(x: 280, y: 86), withAttributes: [.font: headerFont, .foregroundColor: UIColor.systemTeal])
+
+                      // 底部：雙獨立即時折線圖
+                      drawSparkline(ctx: cg, data: m?.downHistory ?? [], rect: CGRect(x: 22, y: 118, width: 240, height: 128), color: UIColor.systemBlue)
+                      drawSparkline(ctx: cg, data: m?.upHistory ?? [], rect: CGRect(x: 278, y: 118, width: 240, height: 128), color: UIColor.systemTeal)
                   }
 
                   guard let cgImage = image.cgImage else { return nil }
@@ -525,7 +684,7 @@ jobs:
                   guard let fmt = formatDesc else { return nil }
 
                   var timing = CMSampleTimingInfo(
-                      duration: CMTime(value: 1, timescale: 4),
+                      duration: CMTime(value: 1, timescale: 5),
                       presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()),
                       decodeTimeStamp: .invalid
                   )
@@ -537,19 +696,49 @@ jobs:
                       sampleTiming: &timing,
                       sampleBufferOut: &sampleBuffer
                   )
+
+                  if let sb = sampleBuffer,
+                     let attachments = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: true) {
+                      let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
+                      CFDictionarySetValue(
+                          dict,
+                          Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+                          Unmanaged.passUnretained(kCFBooleanTrue).toOpaque()
+                      )
+                  }
                   return sampleBuffer
               }
 
+              private func drawMiniBar(ctx: CGContext, rect: CGRect, ratio: Double, fill: UIColor) {
+                  UIColor.black.withAlphaComponent(0.08).setFill()
+                  UIBezierPath(roundedRect: rect, cornerRadius: 6).fill()
+                  let clamped = max(0.0, min(1.0, ratio))
+                  let fillRect = CGRect(x: rect.minX, y: rect.minY, width: rect.width * CGFloat(clamped), height: rect.height)
+                  fill.setFill()
+                  UIBezierPath(roundedRect: fillRect, cornerRadius: 6).fill()
+              }
+
               private func drawSparkline(ctx: CGContext, data: [Double], rect: CGRect, color: UIColor) {
-                  UIColor.white.withAlphaComponent(0.75).setFill()
-                  UIBezierPath(roundedRect: rect, cornerRadius: 8).fill()
+                  UIColor.white.withAlphaComponent(0.82).setFill()
+                  UIBezierPath(roundedRect: rect, cornerRadius: 12).fill()
+
+                  // 參考格線
+                  ctx.setStrokeColor(UIColor.black.withAlphaComponent(0.06).cgColor)
+                  ctx.setLineWidth(1.0)
+                  for step in 1...2 {
+                      let gy = rect.minY + rect.height * CGFloat(step) / 3.0
+                      ctx.move(to: CGPoint(x: rect.minX + 6, y: gy))
+                      ctx.addLine(to: CGPoint(x: rect.maxX - 6, y: gy))
+                  }
+                  ctx.strokePath()
+
                   guard data.count > 1 else { return }
                   let maxVal = max(1024.0, data.max() ?? 1024.0)
                   ctx.setStrokeColor(color.cgColor)
-                  ctx.setLineWidth(2.0)
+                  ctx.setLineWidth(2.6)
                   for (idx, val) in data.enumerated() {
-                      let x = rect.minX + CGFloat(idx) / CGFloat(data.count - 1) * rect.width
-                      let y = rect.maxY - CGFloat(val / maxVal) * (rect.height - 8) - 4
+                      let x = rect.minX + 6 + CGFloat(idx) / CGFloat(data.count - 1) * (rect.width - 12)
+                      let y = rect.maxY - 6 - CGFloat(val / maxVal) * (rect.height - 12)
                       if idx == 0 { ctx.move(to: CGPoint(x: x, y: y)) }
                       else { ctx.addLine(to: CGPoint(x: x, y: y)) }
                   }
@@ -558,10 +747,16 @@ jobs:
 
               func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
                   isPipActive = true
+                  statusHint = "懸浮運行中"
               }
 
               func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
                   isPipActive = false
+                  statusHint = "PiP 就緒"
+              }
+
+              func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
+                  statusHint = "PiP 啟動受阻"
               }
 
               func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, setPlaying playing: Bool) {}
@@ -580,16 +775,47 @@ jobs:
           import SwiftUI
           import AVKit
 
+          final class DisplayLayerHostUIView: UIView {
+              let displayLayer: AVSampleBufferDisplayLayer
+              var onAttach: (() -> Void)?
+
+              init(layer: AVSampleBufferDisplayLayer) {
+                  self.displayLayer = layer
+                  super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 160))
+                  self.backgroundColor = .clear
+                  self.layer.addSublayer(layer)
+              }
+
+              required init?(coder: NSCoder) { fatalError() }
+
+              override func layoutSubviews() {
+                  super.layoutSubviews()
+                  CATransaction.begin()
+                  CATransaction.setDisableActions(true)
+                  displayLayer.frame = bounds
+                  CATransaction.commit()
+              }
+
+              override func didMoveToWindow() {
+                  super.didMoveToWindow()
+                  if window != nil {
+                      onAttach?()
+                  }
+              }
+          }
+
           struct SampleBufferHostView: UIViewRepresentable {
               let layer: AVSampleBufferDisplayLayer
-              func makeUIView(context: Context) -> UIView {
-                  let v = UIView()
-                  layer.frame = CGRect(x: 0, y: 0, width: 240, height: 110)
-                  v.layer.addSublayer(layer)
+              let onAttach: () -> Void
+
+              func makeUIView(context: Context) -> DisplayLayerHostUIView {
+                  let v = DisplayLayerHostUIView(layer: layer)
+                  v.onAttach = onAttach
                   return v
               }
-              func updateUIView(_ uiView: UIView, context: Context) {
-                  layer.frame = uiView.bounds
+
+              func updateUIView(_ uiView: DisplayLayerHostUIView, context: Context) {
+                  uiView.displayLayer.frame = uiView.bounds
               }
           }
 
@@ -600,16 +826,27 @@ jobs:
               var body: some View {
                   GeometryReader { geo in
                       let maxVal = max(1024.0, values.max() ?? 1024.0)
-                      Path { path in
-                          guard values.count > 1 else { return }
-                          for (i, v) in values.enumerated() {
-                              let x = geo.size.width * CGFloat(i) / CGFloat(values.count - 1)
-                              let y = geo.size.height * (1.0 - CGFloat(v / maxVal))
-                              if i == 0 { path.move(to: CGPoint(x: x, y: y)) }
-                              else { path.addLine(to: CGPoint(x: x, y: y)) }
+                      ZStack {
+                          Path { grid in
+                              for i in 1...2 {
+                                  let y = geo.size.height * CGFloat(i) / 3.0
+                                  grid.move(to: CGPoint(x: 0, y: y))
+                                  grid.addLine(to: CGPoint(x: geo.size.width, y: y))
+                              }
                           }
+                          .stroke(Color.primary.opacity(0.06), lineWidth: 1)
+
+                          Path { path in
+                              guard values.count > 1 else { return }
+                              for (i, v) in values.enumerated() {
+                                  let x = geo.size.width * CGFloat(i) / CGFloat(values.count - 1)
+                                  let y = geo.size.height * (1.0 - CGFloat(v / maxVal))
+                                  if i == 0 { path.move(to: CGPoint(x: x, y: y)) }
+                                  else { path.addLine(to: CGPoint(x: x, y: y)) }
+                              }
+                          }
+                          .stroke(color, style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
                       }
-                      .stroke(color, lineWidth: 2)
                   }
               }
           }
@@ -620,12 +857,12 @@ jobs:
               @StateObject private var pip = PipHudController()
               @State private var glowAngle: Double = 0
 
-              private let rainbowColors: [Color] = [.red, .orange, .yellow, .green, .cyan, .blue, .purple, .red]
+              private let rainbowColors: [Color] = [.red, .orange, .yellow, .green, .cyan, .blue, .purple, .pink, .red]
 
               var body: some View {
                   ZStack {
                       LinearGradient(
-                          colors: [Color.white, Color(red: 0.87, green: 0.95, blue: 1.0)],
+                          colors: [Color.white, Color(red: 0.86, green: 0.94, blue: 1.0)],
                           startPoint: .topLeading,
                           endPoint: .bottomTrailing
                       )
@@ -633,69 +870,201 @@ jobs:
 
                       ScrollView {
                           VStack(spacing: 14) {
+                              // 頂部標題與 PiP 控制鈕
                               HStack {
-                                  Text("系統遙測 & 網路壓力 HUD")
-                                      .font(.headline)
-                                      .foregroundColor(Color(red: 0.08, green: 0.2, blue: 0.38))
+                                  VStack(alignment: .leading, spacing: 2) {
+                                      Text("系統遙測 & 網路壓力 HUD")
+                                          .font(.headline)
+                                          .foregroundColor(Color(red: 0.07, green: 0.18, blue: 0.36))
+                                      Text("PiP 狀態：\(pip.statusHint)")
+                                          .font(.caption2)
+                                          .foregroundColor(.secondary)
+                                  }
                                   Spacer()
                                   Button(action: { pip.togglePiP() }) {
-                                      Label(pip.isPipActive ? "關閉懸浮" : "子母畫面 HUD", systemImage: "pip.enter")
+                                      Label(pip.isPipActive ? "關閉懸浮" : "啟動子母畫面", systemImage: pip.isPipActive ? "pip.exit" : "pip.enter")
                                           .font(.caption.bold())
-                                          .padding(.horizontal, 12)
-                                          .padding(.vertical, 7)
-                                          .background(Color.blue.opacity(0.15))
-                                          .foregroundColor(.blue)
+                                          .padding(.horizontal, 13)
+                                          .padding(.vertical, 8)
+                                          .background(
+                                              LinearGradient(colors: [.blue, .cyan], startPoint: .leading, endPoint: .trailing)
+                                          )
+                                          .foregroundColor(.white)
                                           .clipShape(Capsule())
+                                          .shadow(color: .blue.opacity(0.25), radius: 6, y: 3)
                                   }
                               }
 
-                              SampleBufferHostView(layer: pip.displayLayer)
-                                  .frame(width: 240, height: 110)
-                                  .cornerRadius(14)
-                                  .overlay(
-                                      RoundedRectangle(cornerRadius: 14)
-                                          .stroke(
-                                              AngularGradient(colors: rainbowColors, center: .center, angle: .degrees(glowAngle)),
-                                              lineWidth: 3
-                                          )
-                                  )
-
-                              HStack(spacing: 12) {
-                                  metricCard(title: "P-Core 效能核", value: String(format: "%.1f%%", monitor.pCoreUsage), sub: String(format: "E-Core: %.1f%%", monitor.eCoreUsage))
-                                  metricCard(title: "記憶體 RAM", value: String(format: "%.2f GB", monitor.ramUsedGB), sub: String(format: "總計 %.1f GB", monitor.ramTotalGB))
+                              // 即時 PiP 鏡像預覽框（附流動彩虹光暈）
+                              SampleBufferHostView(layer: pip.displayLayer) {
+                                  pip.setup(monitor: monitor)
                               }
+                              .frame(height: 165)
+                              .frame(maxWidth: .infinity)
+                              .clipShape(RoundedRectangle(cornerRadius: 18))
+                              .overlay(
+                                  RoundedRectangle(cornerRadius: 18)
+                                      .stroke(
+                                          AngularGradient(colors: rainbowColors, center: .center, angle: .degrees(glowAngle)),
+                                          lineWidth: 3.5
+                                      )
+                              )
+                              .shadow(color: .cyan.opacity(0.18), radius: 10, y: 4)
 
-                              HStack(spacing: 12) {
-                                  metricCard(title: "幀率 FPS", value: String(format: "%.0f", monitor.fps), sub: "CADisplayLink")
-                                  metricCard(
-                                      title: "熱狀態估算",
-                                      value: String(format: "%.1f°C / %.1fK", monitor.estimatedCelsius, monitor.estimatedKelvin),
-                                      sub: monitor.thermalText
-                                  )
-                              }
+                              // CPU P-Core / E-Core + 全核心柱狀圖
+                              VStack(alignment: .leading, spacing: 10) {
+                                  HStack {
+                                      VStack(alignment: .leading, spacing: 2) {
+                                          Text("P-Core 效能核")
+                                              .font(.caption)
+                                              .foregroundColor(.secondary)
+                                          Text(String(format: "%.1f%%", monitor.pCoreUsage))
+                                              .font(.title3.bold().monospacedDigit())
+                                              .foregroundColor(.indigo)
+                                      }
+                                      Spacer()
+                                      VStack(alignment: .trailing, spacing: 2) {
+                                          Text("E-Core 效率核")
+                                              .font(.caption)
+                                              .foregroundColor(.secondary)
+                                          Text(String(format: "%.1f%%", monitor.eCoreUsage))
+                                              .font(.title3.bold().monospacedDigit())
+                                              .foregroundColor(.cyan)
+                                      }
+                                  }
 
-                              VStack(alignment: .leading, spacing: 8) {
-                                  Text(String(format: "↓ 下載速率：%.2f MB/s", monitor.downBytesPerSec / 1_048_576.0))
-                                      .font(.subheadline.bold())
-                                      .foregroundColor(.blue)
-                                  SparklineView(values: monitor.downHistory, color: .blue)
-                                      .frame(height: 55)
-
-                                  Divider()
-
-                                  Text(String(format: "↑ 上傳速率：%.2f MB/s", monitor.upBytesPerSec / 1_048_576.0))
-                                      .font(.subheadline.bold())
-                                      .foregroundColor(.teal)
-                                  SparklineView(values: monitor.upHistory, color: .teal)
-                                      .frame(height: 55)
+                                  if !monitor.perCoreUsages.isEmpty {
+                                      HStack(alignment: .bottom, spacing: 6) {
+                                          ForEach(Array(monitor.perCoreUsages.enumerated()), id: \.offset) { idx, load in
+                                              VStack(spacing: 3) {
+                                                  ZStack(alignment: .bottom) {
+                                                      RoundedRectangle(cornerRadius: 4)
+                                                          .fill(Color.primary.opacity(0.06))
+                                                          .frame(height: 36)
+                                                      RoundedRectangle(cornerRadius: 4)
+                                                          .fill(idx >= max(1, monitor.perCoreUsages.count - 2) ? Color.indigo : Color.cyan)
+                                                          .frame(height: max(3, 36 * CGFloat(min(100, load) / 100.0)))
+                                                  }
+                                                  Text("C\(idx)")
+                                                      .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                                                      .foregroundColor(.secondary)
+                                              }
+                                          }
+                                      }
+                                  }
                               }
                               .padding(14)
                               .background(.ultraThinMaterial)
+                              .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.75), lineWidth: 1))
                               .cornerRadius(16)
 
+                              // FPS 與四段溫度變色警示卡片
+                              HStack(spacing: 12) {
+                                  VStack(alignment: .leading, spacing: 4) {
+                                      Text("幀率 FPS / 幀時間")
+                                          .font(.caption)
+                                          .foregroundColor(.secondary)
+                                      Text(String(format: "%.0f FPS", monitor.fps))
+                                          .font(.title3.bold().monospacedDigit())
+                                          .foregroundColor(Color(red: 0.07, green: 0.18, blue: 0.36))
+                                      Text(String(format: "%.1f ms • 上限 %dHz", monitor.frameTimeMs, monitor.maxRefreshRate))
+                                          .font(.caption2.monospacedDigit())
+                                          .foregroundColor(.secondary)
+                                  }
+                                  .frame(maxWidth: .infinity, alignment: .leading)
+                                  .padding(12)
+                                  .background(.ultraThinMaterial)
+                                  .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.75), lineWidth: 1))
+                                  .cornerRadius(14)
+
+                                  VStack(alignment: .leading, spacing: 4) {
+                                      Text("熱狀態估算 (°C / K)")
+                                          .font(.caption)
+                                          .foregroundColor(.secondary)
+                                      Text(String(format: "%.1f°C / %.1fK", monitor.estimatedCelsius, monitor.estimatedKelvin))
+                                          .font(.headline.bold().monospacedDigit())
+                                          .foregroundColor(Color(monitor.thermalUIColor))
+                                      Text(monitor.thermalLabel)
+                                          .font(.caption2.bold())
+                                          .foregroundColor(Color(monitor.thermalUIColor))
+                                  }
+                                  .frame(maxWidth: .infinity, alignment: .leading)
+                                  .padding(12)
+                                  .background(Color(monitor.thermalUIColor).opacity(0.08))
+                                  .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color(monitor.thermalUIColor).opacity(0.45), lineWidth: 1.2))
+                                  .cornerRadius(14)
+                              }
+
+                              // 記憶體 RAM 詳細拆解
+                              VStack(alignment: .leading, spacing: 8) {
+                                  HStack {
+                                      Text("記憶體 RAM 佔用")
+                                          .font(.caption)
+                                          .foregroundColor(.secondary)
+                                      Spacer()
+                                      Text(String(format: "%.2f / %.1f GB (%.0f%%)", monitor.ramUsedGB, monitor.ramTotalGB, (monitor.ramUsedGB / max(1, monitor.ramTotalGB)) * 100))
+                                          .font(.subheadline.bold().monospacedDigit())
+                                          .foregroundColor(Color(red: 0.07, green: 0.18, blue: 0.36))
+                                  }
+                                  HStack(spacing: 12) {
+                                      Text(String(format: "活躍 %.2fG", monitor.ramActiveGB))
+                                      Text(String(format: "核心 %.2fG", monitor.ramWiredGB))
+                                      Text(String(format: "壓縮 %.2fG", monitor.ramCompressedGB))
+                                  }
+                                  .font(.caption2.monospacedDigit())
+                                  .foregroundColor(.secondary)
+                              }
+                              .padding(14)
+                              .background(.ultraThinMaterial)
+                              .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.75), lineWidth: 1))
+                              .cornerRadius(16)
+
+                              // 獨立上下傳雙折線圖 + 峰值與累計流量
                               VStack(alignment: .leading, spacing: 10) {
-                                  Text("網路測速模式")
-                                      .font(.subheadline.bold())
+                                  HStack {
+                                      Text(String(format: "↓ 下載：%.2f MB/s", monitor.downBytesPerSec / 1_048_576.0))
+                                          .font(.subheadline.bold().monospacedDigit())
+                                          .foregroundColor(.blue)
+                                      Spacer()
+                                      Text(String(format: "峰值 %.1f • 累計 %@", monitor.peakDownBytesPerSec / 1_048_576.0, formatBytes(monitor.sessionDownBytes)))
+                                          .font(.caption2.monospacedDigit())
+                                          .foregroundColor(.secondary)
+                                  }
+                                  SparklineView(values: monitor.downHistory, color: .blue)
+                                      .frame(height: 56)
+
+                                  Divider()
+
+                                  HStack {
+                                      Text(String(format: "↑ 上傳：%.2f MB/s", monitor.upBytesPerSec / 1_048_576.0))
+                                          .font(.subheadline.bold().monospacedDigit())
+                                          .foregroundColor(.teal)
+                                      Spacer()
+                                      Text(String(format: "峰值 %.1f • 累計 %@", monitor.peakUpBytesPerSec / 1_048_576.0, formatBytes(monitor.sessionUpBytes)))
+                                          .font(.caption2.monospacedDigit())
+                                          .foregroundColor(.secondary)
+                                  }
+                                  SparklineView(values: monitor.upHistory, color: .teal)
+                                      .frame(height: 56)
+                              }
+                              .padding(14)
+                              .background(.ultraThinMaterial)
+                              .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.75), lineWidth: 1))
+                              .cornerRadius(16)
+
+                              // 網路壓力測試控制面板
+                              VStack(alignment: .leading, spacing: 10) {
+                                  HStack {
+                                      Text("網路壓力引擎")
+                                          .font(.subheadline.bold())
+                                      Spacer()
+                                      Button("歸零統計") {
+                                          monitor.resetStats()
+                                      }
+                                      .font(.caption2.bold())
+                                      .foregroundColor(.blue)
+                                  }
+
                                   Picker("測速模式", selection: Binding(
                                       get: { speedEngine.mode },
                                       set: { speedEngine.setMode($0) }
@@ -706,7 +1075,15 @@ jobs:
                                   }
                                   .pickerStyle(.segmented)
 
-                                  TextField("自訂區網 HTTP 測速端點（留空預設 Cloudflare）", text: $speedEngine.customEndpoint)
+                                  Stepper(value: Binding(
+                                      get: { speedEngine.concurrency },
+                                      set: { speedEngine.updateConcurrency($0) }
+                                  ), in: 1...8) {
+                                      Text("併發連線數：\(speedEngine.concurrency) 執行緒")
+                                          .font(.caption)
+                                  }
+
+                                  TextField("自訂區網 HTTP 測速端點（支援 http:// 區網伺服器）", text: $speedEngine.customEndpoint)
                                       .textFieldStyle(.roundedBorder)
                                       .font(.caption)
                                       .autocapitalization(.none)
@@ -714,6 +1091,7 @@ jobs:
                               }
                               .padding(14)
                               .background(.ultraThinMaterial)
+                              .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.75), lineWidth: 1))
                               .cornerRadius(16)
                           }
                           .padding()
@@ -722,7 +1100,7 @@ jobs:
                   .onAppear {
                       monitor.start()
                       pip.setup(monitor: monitor)
-                      withAnimation(.linear(duration: 4).repeatForever(autoreverses: false)) {
+                      withAnimation(.linear(duration: 3.5).repeatForever(autoreverses: false)) {
                           glowAngle = 360
                       }
                   }
@@ -731,22 +1109,12 @@ jobs:
                   }
               }
 
-              private func metricCard(title: String, value: String, sub: String) -> some View {
-                  VStack(alignment: .leading, spacing: 4) {
-                      Text(title)
-                          .font(.caption)
-                          .foregroundColor(.secondary)
-                      Text(value)
-                          .font(.title3.bold())
-                          .foregroundColor(Color(red: 0.08, green: 0.2, blue: 0.38))
-                      Text(sub)
-                          .font(.caption2)
-                          .foregroundColor(.secondary)
+              private func formatBytes(_ bytes: UInt64) -> String {
+                  let mb = Double(bytes) / 1_048_576.0
+                  if mb >= 1024.0 {
+                      return String(format: "%.2f GB", mb / 1024.0)
                   }
-                  .frame(maxWidth: .infinity, alignment: .leading)
-                  .padding(12)
-                  .background(.ultraThinMaterial)
-                  .cornerRadius(14)
+                  return String(format: "%.1f MB", mb)
               }
           }
           EOF
