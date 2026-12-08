@@ -1,29 +1,25 @@
 name: Build Unsigned IPA
 
 on:
-  workflow_dispatch:
   push:
     branches: [ main, master ]
+  workflow_dispatch:
 
 jobs:
   build:
     runs-on: macos-latest
-    timeout-minutes: 8
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Unpack Native Sources and Generate App Icon
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Unpack Project Sources
         run: |
-          mkdir -p Sources Assets.xcassets/AppIcon.appiconset
-          mv -f *.swift Sources/ 2>/dev/null || true
-
-          python3 -c '
-          import base64, zlib, json, math, struct
-
-          payload = """
-          eNrlff2T28aR6L8C70tUgEVBJPdDK8a2wv2S9/S1b7kr555WxQKJIYkIBHgAuKuNo1dOdImdcxy/XGK7kjjlpJLL+eKXOMndJXqOfflfYu+u/FP+hdfdMwAG
-          wIDkrnK+V/VcZS2I6enumenp6e7pGbw4Nwr8L7NuZB4O3bmGNudZQ9bQtljQe353bc/zR5Hje2Fjz9O0ztizXbZpbwWs59xvaF1/aLp+13LNEYAPxjYC2Wzk
+          cat << 'EOF' > payload.b64
+          eNrlff2T5EaR6L8iz4MNie3Vdvd87Gxje+n5Ws/t17zpmYV7Oxsd6lZ1t1i11E9Sz+xg9oVhD2zOgB8H2AGYMAQc58MHBu4O9oz9+F+w58M/8S+8zKySVJJK
+          3T2znO9FPEd4R63KysyqysrKzMoqvTg3Cvwvsm5kHg7ducacZw1ZQ9tiQe+F3bU9zx9Fju+FjT1P0zpjz3bZpr0VsJ7zsKF1/aHp+l3LNUcAPxjYC2Wzk
           +odD5kU7VtBnEdXUNOdWq6HtzdWWzOre3J4XURlHK2gJwOhwBPSt0ch1uhbS5q9HrhX1/GDYQEz8VeiPgy4LRT1Nu6C1+Jv0RTMMgYp5v2vRg6jHosjx+mnF
           jhWy5Afws31rbXd1p72ye3Pt+np7c2395s7mxub6tqLFJjCa1my2Wus7q82d5vVbV9urt25sbV5f3243t7Y2V2/dbN9s3lhvaM3RaLMbtwr/a72wubHTvr2+
           3dq8dRP7aJF3UVx+o7l9bX1n8+ZVGaaWhVnd3d4GLtvA+t+sr2aw1WI4x+v5SStHVjRoaJvwyoSODqPkfeBDyyJH6lbAvrFCI7/mhDAMhzdJQo5/8ujoTw9P
@@ -143,110 +139,71 @@ jobs:
           nclOiejG43955/EH7x1/8N7RB794/MrLn/7oj5++/DpP1sjfbYEN5+WaVJr9hvJnKiniKPZ0UYkjQSevvnT8jVd568RHQkS+ivFZ8TwaB6AJp/C84TDX5gbY
           0U/fA34fg3H9jX96/PIvH7/79aPXXjp65x0Q/Md/eP/4O/90/P3f4yT48Uv8q9m4Gfk57nd0x2HkD9c9W85fK+U0ium2okNY8U2R0Mv19On65pRaOLbXavXS
           uP5pDLOcMaZCquAk5WKpuCWQfTHbWoaXR0hr2ZKCDVU8t5gChSkaD/4vuxQZYA==
-          """
-
-          raw = zlib.decompress(base64.b64decode(payload)).decode("utf-8")
+          EOF
+          python3 -c '
+          import base64, zlib, json, os
+          raw = zlib.decompress(base64.b64decode(open("payload.b64").read())).decode("utf-8")
           for path, content in json.loads(raw).items():
+              os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
               with open(path, "w", encoding="utf-8") as f:
                   f.write(content)
-
-          W = H = 1024
-          cx = cy = 511.5
-          R = 445.0
-          palette = [
-              (255, 13, 122),
-              (255, 140, 0),
-              (242, 235, 13),
-              (38, 230, 64),
-              (0, 199, 250),
-              (20, 71, 245),
-              (158, 31, 235),
-          ]
-          n_pal = len(palette)
-          rows = bytearray()
-          for y in range(H):
-              rows.append(0)
-              dy = y - cy
-              dy2 = dy * dy
-              for x in range(W):
-                  dx = x - cx
-                  dist2 = dx * dx + dy2
-                  if dist2 > R * R:
-                      rows.extend((245, 245, 247))
-                  else:
-                      dist = math.sqrt(dist2)
-                      ang = math.atan2(dy, dx) + math.pi
-                      swirl = ang + 0.35 * math.sin(dist * 0.022)
-                      pos = (swirl / (2.0 * math.pi)) * n_pal
-                      idx = int(pos) % n_pal
-                      nxt = (idx + 1) % n_pal
-                      f = pos - math.floor(pos)
-                      c0, c1 = palette[idx], palette[nxt]
-                      r = c0[0] + (c1[0] - c0[0]) * f
-                      g = c0[1] + (c1[1] - c0[1]) * f
-                      b = c0[2] + (c1[2] - c0[2]) * f
-                      if dist < 240:
-                          t_in = 1.0 - (dist / 240.0)
-                          w_in = t_in * t_in * 0.65
-                          r = r * (1.0 - w_in) + 40.0 * w_in
-                          g = g * (1.0 - w_in) + 185.0 * w_in
-                          b = b * (1.0 - w_in) + 255.0 * w_in
-                      rows.extend((int(r), int(g), int(b)))
-
-          def chunk(tag, data):
-              return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", zlib.crc32(tag + data) & 0xffffffff)
-
-          ihdr = struct.pack("!IIBBBBB", W, H, 8, 2, 0, 0, 0)
-          idat = zlib.compress(bytes(rows), level=6)
-          png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
-          with open("Assets.xcassets/AppIcon.appiconset/icon_1024.png", "wb") as f:
-              f.write(png)
-
-          p = "Sources/SpeedEngine.swift"
-          try:
-              s = open(p, encoding="utf-8").read()
-              if "import Combine" not in s:
-                  s = "import Foundation\nimport Combine\n" + s
-                  open(p, "w", encoding="utf-8").write(s)
-          except FileNotFoundError:
-              pass
           '
 
-          for f in icon.png icon.jpg icon.jpeg IMG_3862.jpeg IMG_3862.jpg IMG_3862.png; do
-            if [ -f "$f" ]; then
-              sips -s format png -z 1024 1024 "$f" --out Assets.xcassets/AppIcon.appiconset/icon_1024.png
-              break
-            fi
-          done
-
-      - name: Generate Xcode Project with XcodeGen
+      - name: Generate App Icon (1024x1024)
         run: |
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
-          fi
-          xcodegen generate
+          python3 -c '
+          import os, struct, zlib
+          W = H = 1024
+          rows = []
+          for y in range(H):
+              row = bytearray([0])
+              fy = y / (H - 1)
+              for x in range(W):
+                  fx = x / (W - 1)
+                  r = int(20 + 215 * fx)
+                  g = int(145 - 85 * fy + 40 * fx)
+                  b = int(255 - 95 * fx)
+                  dx = abs(fx - 0.5)
+                  dy = abs(fy - 0.5)
+                  if (0.34 < dx < 0.38 and dy < 0.38) or (0.34 < dy < 0.38 and dx < 0.38):
+                      r, g, b = 255, 255, 255
+                  row.extend((r, g, b, 255))
+              rows.append(bytes(row))
+          raw_data = b"".join(rows)
+          def chunk(t, d):
+              return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+          png = b"\x89PNG\r\n\x1a\n"
+          png += chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 6, 0, 0, 0))
+          png += chunk(b"IDAT", zlib.compress(raw_data, 9))
+          png += chunk(b"IEND", b"")
+          os.makedirs("Assets.xcassets/AppIcon.appiconset", exist_ok=True)
+          with open("Assets.xcassets/AppIcon.appiconset/icon_1024.png", "wb") as f:
+              f.write(png)
+          '
 
-      - name: Build Unsigned IPA
+      - name: Generate Xcode Project
+        run: xcodegen generate
+
+      - name: Build Unsigned Release App
         run: |
-          set -euo pipefail
-          xcodebuild \
-            -project SpeedPulse.xcodeproj \
-            -scheme SpeedPulse \
+          xcodebuild -project PerfHUD.xcodeproj \
+            -scheme PerfHUD \
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
             build
 
+      - name: Package Unsigned IPA
+        run: |
           mkdir -p Payload
-          cp -R build/Build/Products/Release-iphoneos/SpeedPulse.app Payload/
-          zip -r -y SpeedPulse-unsigned.ipa Payload
+          cp -r build/Build/Products/Release-iphoneos/PerfHUD.app Payload/
+          zip -r9 PerfHUD-unsigned.ipa Payload
 
       - name: Upload Unsigned IPA Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SpeedPulse-unsigned-ipa
-          path: SpeedPulse-unsigned.ipa
-          if-no-files-found: error
+          name: PerfHUD-unsigned-ipa
+          path: PerfHUD-unsigned.ipa
