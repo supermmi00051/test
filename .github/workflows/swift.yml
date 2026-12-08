@@ -31,8 +31,6 @@ jobs:
               platform: iOS
               sources:
                 - path: Sources
-                - path: Resources
-                  buildPhase: resources
                 - path: Assets.xcassets
               settings:
                 base:
@@ -107,18 +105,18 @@ jobs:
                   let chunkSize = 36 + dataSize
                   var data = Data()
                   data.append("RIFF".data(using: .ascii)!)
-                  data.append(withUnsafeBytes(of: UInt32(chunkSize).littleEndian) { Data($0) })
+                  data.append(Swift.withUnsafeBytes(of: UInt32(chunkSize).littleEndian) { Data($0) })
                   data.append("WAVE".data(using: .ascii)!)
                   data.append("fmt ".data(using: .ascii)!)
-                  data.append(withUnsafeBytes(of: UInt32(16).littleEndian) { Data($0) })
-                  data.append(withUnsafeBytes(of: UInt16(1).littleEndian) { Data($0) })
-                  data.append(withUnsafeBytes(of: UInt16(1).littleEndian) { Data($0) })
-                  data.append(withUnsafeBytes(of: UInt32(sampleRate).littleEndian) { Data($0) })
-                  data.append(withUnsafeBytes(of: UInt32(sampleRate * 2).littleEndian) { Data($0) })
-                  data.append(withUnsafeBytes(of: UInt16(2).littleEndian) { Data($0) })
-                  data.append(withUnsafeBytes(of: UInt16(16).littleEndian) { Data($0) })
+                  data.append(Swift.withUnsafeBytes(of: UInt32(16).littleEndian) { Data($0) })
+                  data.append(Swift.withUnsafeBytes(of: UInt16(1).littleEndian) { Data($0) })
+                  data.append(Swift.withUnsafeBytes(of: UInt16(1).littleEndian) { Data($0) })
+                  data.append(Swift.withUnsafeBytes(of: UInt32(sampleRate).littleEndian) { Data($0) })
+                  data.append(Swift.withUnsafeBytes(of: UInt32(sampleRate * 2).littleEndian) { Data($0) })
+                  data.append(Swift.withUnsafeBytes(of: UInt16(2).littleEndian) { Data($0) })
+                  data.append(Swift.withUnsafeBytes(of: UInt16(16).littleEndian) { Data($0) })
                   data.append("data".data(using: .ascii)!)
-                  data.append(withUnsafeBytes(of: UInt32(dataSize).littleEndian) { Data($0) })
+                  data.append(Swift.withUnsafeBytes(of: UInt32(dataSize).littleEndian) { Data($0) })
                   data.append(Data(count: dataSize))
                   return data
               }
@@ -426,86 +424,11 @@ jobs:
           }
           EOF
 
-          cat << 'EOF' > Sources/ContentView.swift
-          import SwiftUI
-          import WebKit
+          cat << 'EOF' > Sources/HudHTML.swift
+          import Foundation
 
-          final class WebCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
-              let monitor = SystemMonitor()
-              let speedEngine = SpeedEngine()
-              weak var webView: WKWebView?
-
-              override init() {
-                  super.init()
-                  monitor.onTelemetryJSON = { [weak self] json in
-                      DispatchQueue.main.async {
-                          self?.webView?.evaluateJavaScript("if(window.updateNativeTelemetry){window.updateNativeTelemetry(\(json));}", completionHandler: nil)
-                      }
-                  }
-              }
-
-              func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-                  guard message.name == "hudBridge",
-                        let dict = message.body as? [String: Any],
-                        let action = dict["action"] as? String else { return }
-
-                  SilentAudioKeeper.shared.start()
-                  if action == "setMode" {
-                      let mode = dict["mode"] as? String ?? "paused"
-                      let url = dict["url"] as? String ?? ""
-                      speedEngine.setMode(mode, customEndpoint: url)
-                  }
-              }
-
-              func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-                  monitor.start()
-              }
-          }
-
-          struct HudWebView: UIViewRepresentable {
-              @StateObject private var holder = CoordinatorHolder()
-
-              final class CoordinatorHolder: ObservableObject {
-                  let coordinator = WebCoordinator()
-              }
-
-              func makeUIView(context: Context) -> WKWebView {
-                  let contentController = WKUserContentController()
-                  contentController.add(holder.coordinator, name: "hudBridge")
-
-                  let config = WKWebViewConfiguration()
-                  config.userContentController = contentController
-                  config.allowsInlineMediaPlayback = true
-                  config.allowsPictureInPictureMediaPlayback = true
-                  config.mediaTypesRequiringUserActionForPlayback = []
-
-                  let webView = WKWebView(frame: .zero, configuration: config)
-                  webView.navigationDelegate = holder.coordinator
-                  webView.isOpaque = false
-                  webView.backgroundColor = .clear
-                  webView.scrollView.bounces = true
-                  holder.coordinator.webView = webView
-
-                  if let htmlURL = Bundle.main.url(forResource: "hud", withExtension: "html") {
-                      webView.loadFileURL(htmlURL, allowingReadAccessTo: htmlURL.deletingLastPathComponent())
-                  }
-                  return webView
-              }
-
-              func updateUIView(_ uiView: WKWebView, context: Context) {}
-          }
-
-          struct ContentView: View {
-              var body: some View {
-                  HudWebView()
-              }
-          }
-          EOF
-
-      - name: Write Embedded HUD Web App
-        run: |
-          mkdir -p Resources
-          cat << 'EOF' > Resources/hud.html
+          enum HudHTML {
+              static let content = #"""
           <!DOCTYPE html>
           <html lang="zh-Hant">
           <head>
@@ -740,7 +663,6 @@ jobs:
                 `數據來源：iOS Mach 核心硬體直讀（${state.thermalName} ${state.tempC.toFixed(1)}°C / ${state.tempK.toFixed(1)}K）`;
             };
 
-            // 測速模式按鈕
             const modeRow = document.getElementById("modeRow");
             const customUrlInput = document.getElementById("customUrl");
             function applyMode(newMode) {
@@ -755,7 +677,6 @@ jobs:
               if (btn) applyMode(btn.dataset.mode);
             });
 
-            // 背景切換與動態雨景
             const bgRow = document.getElementById("bgRow");
             const bgCanvas = document.getElementById("bgCanvas");
             const bgCtx = bgCanvas.getContext("2d");
@@ -837,7 +758,6 @@ jobs:
               }
             });
 
-            // 繪製彩虹 HUD 畫布（同時供應畫面顯示與 PiP 視訊串流）
             const hudCanvas = document.getElementById("hudCanvas");
             const ctx = hudCanvas.getContext("2d");
 
@@ -875,7 +795,6 @@ jobs:
               state.phase = (state.phase + 0.025) % (Math.PI * 2);
 
               ctx.clearRect(0, 0, W, H);
-              // 流動彩虹發光外框
               const cx = W / 2 + Math.cos(state.phase) * 140;
               const cy = H / 2 + Math.sin(state.phase) * 90;
               const grad = ctx.createLinearGradient(cx - 420, cy - 220, cx + 420, cy + 220);
@@ -891,14 +810,12 @@ jobs:
               ctx.fillStyle = grad;
               ctx.fill();
 
-              // 內部霧白面板
               const pad = 12;
               const ix = pad, iy = pad, iw = W - pad * 2, ih = H - pad * 2;
               roundRectPath(ctx, ix, iy, iw, ih, 24);
               ctx.fillStyle = "rgba(247, 249, 252, 0.95)";
               ctx.fill();
 
-              // 頂部四欄分隔線
               const topY = iy + 14;
               const topH = 128;
               const colW = iw / 4;
@@ -915,7 +832,6 @@ jobs:
               ctx.lineTo(ix + iw - 16, midY);
               ctx.stroke();
 
-              // 欄 1：RAM
               const c1 = ix + 18;
               ctx.fillStyle = "#e11d64";
               ctx.font = "700 20px -apple-system, sans-serif";
@@ -927,7 +843,6 @@ jobs:
               ctx.font = "700 19px -apple-system, sans-serif";
               ctx.fillText(`${state.ramUsed.toFixed(1)}/${state.ramTotal.toFixed(1)}G`, c1, topY + 112);
 
-              // 欄 2：ネットワーク
               const c2 = ix + colW + 14;
               ctx.fillStyle = "#2563eb";
               ctx.font = "700 20px -apple-system, sans-serif";
@@ -939,7 +854,6 @@ jobs:
               ctx.font = "700 19px -apple-system, sans-serif";
               ctx.fillText(`Σ ${(state.upMB + state.downMB).toFixed(1)} MB/s`, c2, topY + 112);
 
-              // 欄 3：CPU (實測值)
               const c3 = ix + colW * 2 + 16;
               ctx.fillStyle = "#ea580c";
               ctx.font = "700 20px -apple-system, sans-serif";
@@ -951,7 +865,6 @@ jobs:
               ctx.font = "700 19px -apple-system, sans-serif";
               ctx.fillText(`E:${Math.round(state.eCpu)}% P:${Math.round(state.pCpu)}%`, c3, topY + 112);
 
-              // 欄 4：fps + 溫度色點
               const c4 = ix + colW * 3 + 18;
               ctx.fillStyle = "#64748b";
               ctx.font = "700 20px -apple-system, sans-serif";
@@ -969,14 +882,12 @@ jobs:
               ctx.font = "700 19px -apple-system, sans-serif";
               ctx.fillText("1s採/0.5s繪", c4, topY + 112);
 
-              // 底部雙 60 秒即時折線圖
               const chartY = midY + 12;
               const chartH = ih - (chartY - iy) - 14;
               const halfW = (iw - 44) / 2;
               const leftRect = { x: ix + 16, y: chartY, w: halfW, h: chartH };
               const rightRect = { x: ix + 16 + halfW + 12, y: chartY, w: halfW, h: chartH };
 
-              // 左卡片：60秒 ネットワーク
               roundRectPath(ctx, leftRect.x, leftRect.y, leftRect.w, leftRect.h, 16);
               ctx.fillStyle = "rgba(255,255,255,0.78)";
               ctx.fill();
@@ -1008,7 +919,6 @@ jobs:
               drawLine(ctx, lPlot, state.upHist, maxNet, "#2563eb", 3.0);
               drawLine(ctx, lPlot, state.sumHist, maxNet, "#f59e0b", 3.4);
 
-              // 右卡片：60秒 CPU (實測值)
               roundRectPath(ctx, rightRect.x, rightRect.y, rightRect.w, rightRect.h, 16);
               ctx.fillStyle = "rgba(255,255,255,0.78)";
               ctx.fill();
@@ -1047,7 +957,6 @@ jobs:
             renderHud();
             setInterval(renderHud, 120);
 
-            // 綁定 Canvas Stream 到 PiP Video
             const pipVideo = document.getElementById("pipVideo");
             const heroBtn = document.getElementById("heroBtn");
             let streamBound = false;
@@ -1058,12 +967,18 @@ jobs:
                 streamBound = true;
               }
             }
+            ensureStream();
 
-            pipVideo.addEventListener("enterpictureinpicture", () => {
-              heroBtn.textContent = "八線測速運行中 • 點擊收回大字體畫中畫";
-            });
-            pipVideo.addEventListener("leavepictureinpicture", () => {
-              heroBtn.textContent = "點此啟動八線測速 + 彈出大字體畫中畫";
+            function syncPipLabel(active) {
+              heroBtn.textContent = active
+                ? "八線測速運行中 • 點擊收回大字體畫中畫"
+                : "點此啟動八線測速 + 彈出大字體畫中畫";
+            }
+
+            pipVideo.addEventListener("enterpictureinpicture", () => syncPipLabel(true));
+            pipVideo.addEventListener("leavepictureinpicture", () => syncPipLabel(false));
+            pipVideo.addEventListener("webkitpresentationmodechanged", () => {
+              syncPipLabel(pipVideo.webkitPresentationMode === "picture-in-picture");
             });
 
             heroBtn.addEventListener("click", async () => {
@@ -1071,22 +986,107 @@ jobs:
                 applyMode("dual");
               }
               ensureStream();
+              try { await pipVideo.play(); } catch (_) {}
+
               try {
-                await pipVideo.play();
                 if (document.pictureInPictureElement) {
                   await document.exitPictureInPicture();
-                } else if (pipVideo.requestPictureInPicture) {
+                  return;
+                }
+                if (pipVideo.webkitPresentationMode === "picture-in-picture") {
+                  pipVideo.webkitSetPresentationMode("inline");
+                  return;
+                }
+                if (typeof pipVideo.requestPictureInPicture === "function") {
                   await pipVideo.requestPictureInPicture();
-                } else if (pipVideo.webkitSetPresentationMode) {
+                } else if (typeof pipVideo.webkitSetPresentationMode === "function") {
                   pipVideo.webkitSetPresentationMode("picture-in-picture");
                 }
               } catch (err) {
-                console.log("PiP trigger:", err);
+                if (typeof pipVideo.webkitSetPresentationMode === "function") {
+                  try { pipVideo.webkitSetPresentationMode("picture-in-picture"); } catch (_) {}
+                }
               }
             });
           </script>
           </body>
           </html>
+          """#
+          }
+          EOF
+
+          cat << 'EOF' > Sources/ContentView.swift
+          import SwiftUI
+          import WebKit
+
+          final class WebCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+              let monitor = SystemMonitor()
+              let speedEngine = SpeedEngine()
+              weak var webView: WKWebView?
+
+              override init() {
+                  super.init()
+                  monitor.onTelemetryJSON = { [weak self] json in
+                      DispatchQueue.main.async {
+                          self?.webView?.evaluateJavaScript("if(window.updateNativeTelemetry){window.updateNativeTelemetry(\(json));}", completionHandler: nil)
+                      }
+                  }
+              }
+
+              func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+                  guard message.name == "hudBridge",
+                        let dict = message.body as? [String: Any],
+                        let action = dict["action"] as? String else { return }
+
+                  SilentAudioKeeper.shared.start()
+                  if action == "setMode" {
+                      let mode = dict["mode"] as? String ?? "paused"
+                      let url = dict["url"] as? String ?? ""
+                      speedEngine.setMode(mode, customEndpoint: url)
+                  }
+              }
+
+              func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+                  monitor.start()
+              }
+          }
+
+          struct HudWebView: UIViewRepresentable {
+              @StateObject private var holder = CoordinatorHolder()
+
+              final class CoordinatorHolder: ObservableObject {
+                  let coordinator = WebCoordinator()
+              }
+
+              func makeUIView(context: Context) -> WKWebView {
+                  let contentController = WKUserContentController()
+                  contentController.add(holder.coordinator, name: "hudBridge")
+
+                  let config = WKWebViewConfiguration()
+                  config.userContentController = contentController
+                  config.allowsInlineMediaPlayback = true
+                  config.allowsPictureInPictureMediaPlayback = true
+                  config.mediaTypesRequiringUserActionForPlayback = []
+
+                  let webView = WKWebView(frame: .zero, configuration: config)
+                  webView.navigationDelegate = holder.coordinator
+                  webView.isOpaque = false
+                  webView.backgroundColor = .clear
+                  webView.scrollView.bounces = true
+                  holder.coordinator.webView = webView
+
+                  webView.loadHTMLString(HudHTML.content, baseURL: URL(string: "https://localhost/"))
+                  return webView
+              }
+
+              func updateUIView(_ uiView: WKWebView, context: Context) {}
+          }
+
+          struct ContentView: View {
+              var body: some View {
+                  HudWebView()
+              }
+          }
           EOF
 
       - name: Generate App Icon
