@@ -31,6 +31,8 @@ jobs:
               platform: iOS
               sources:
                 - path: Sources
+                - path: Resources
+                  buildPhase: resources
                 - path: Assets.xcassets
               settings:
                 base:
@@ -56,7 +58,7 @@ jobs:
                   UILaunchScreen: {}
                   UIBackgroundModes:
                     - audio
-                  NSPhotoLibraryUsageDescription: "用於載入自訂照片作為遙測儀表板背景"
+                  NSPhotoLibraryUsageDescription: "用於載入自訂照片或影片作為遙測儀表板背景"
                   NSAppTransportSecurity:
                     NSAllowsArbitraryLoads: true
                   UIApplicationSceneManifest:
@@ -67,7 +69,7 @@ jobs:
                     - UIInterfaceOrientationLandscapeRight
           EOF
 
-      - name: Write Swift Sources
+      - name: Write Native Swift Sources
         run: |
           mkdir -p Sources
 
@@ -131,6 +133,7 @@ jobs:
               var body: some Scene {
                   WindowGroup {
                       ContentView()
+                          .ignoresSafeArea()
                   }
               }
           }
@@ -142,76 +145,20 @@ jobs:
           import QuartzCore
           import UIKit
 
-          final class SystemMonitor: ObservableObject {
-              @Published var pCoreUsage: Double = 0
-              @Published var eCoreUsage: Double = 0
-              @Published var totalCpuUsage: Double = 0
-              @Published var eCoreCount: Int = 4
-              @Published var pCoreCount: Int = 2
-
-              @Published var ramUsedGB: Double = 0
-              @Published var ramTotalGB: Double = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824.0
-              @Published var ramPercent: Double = 0
-
-              @Published var fps: Double = 60
-              @Published var maxRefreshRate: Int = UIScreen.main.maximumFramesPerSecond
-              @Published var thermalState: ProcessInfo.ThermalState = .nominal
-
-              @Published var downMBps: Double = 0
-              @Published var upMBps: Double = 0
-              @Published var totalMBps: Double = 0
-
-              @Published var downHistory: [Double] = Array(repeating: 0, count: 60)
-              @Published var upHistory: [Double] = Array(repeating: 0, count: 60)
-              @Published var sumNetHistory: [Double] = Array(repeating: 0, count: 60)
-
-              @Published var totalCpuHistory: [Double] = Array(repeating: 0, count: 60)
-              @Published var eCoreHistory: [Double] = Array(repeating: 0, count: 60)
-              @Published var pCoreHistory: [Double] = Array(repeating: 0, count: 60)
+          final class SystemMonitor {
+              var onTelemetryJSON: ((String) -> Void)?
 
               private var sampleTimer: Timer?
               private var displayLink: CADisplayLink?
               private var frameCounter: Int = 0
               private var lastFrameTimestamp: CFTimeInterval = 0
+              private var currentFps: Double = 60.0
+              private let maxRefreshRate: Int = UIScreen.main.maximumFramesPerSecond
 
               private var prevCpuTicks: [(user: UInt32, sys: UInt32, nice: UInt32, idle: UInt32)] = []
               private var prevRxBytes: UInt64 = 0
               private var prevTxBytes: UInt64 = 0
               private var lastSampleTime: TimeInterval = Date().timeIntervalSince1970
-
-              var estimatedCelsius: Double {
-                  switch thermalState {
-                  case .nominal: return 34.5
-                  case .fair: return 40.2
-                  case .serious: return 45.8
-                  case .critical: return 50.0
-                  @unknown default: return 35.0
-                  }
-              }
-
-              var estimatedKelvin: Double {
-                  estimatedCelsius + 273.15
-              }
-
-              var thermalDotColor: UIColor {
-                  switch thermalState {
-                  case .nominal: return UIColor(red: 0.13, green: 0.77, blue: 0.37, alpha: 1.0)
-                  case .fair: return UIColor(red: 0.96, green: 0.62, blue: 0.04, alpha: 1.0)
-                  case .serious: return UIColor(red: 0.98, green: 0.45, blue: 0.09, alpha: 1.0)
-                  case .critical: return UIColor(red: 0.94, green: 0.27, blue: 0.27, alpha: 1.0)
-                  @unknown default: return UIColor.systemGreen
-                  }
-              }
-
-              var thermalLabel: String {
-                  switch thermalState {
-                  case .nominal: return "正常 \(String(format: "%.1f°C / %.1fK", estimatedCelsius, estimatedKelvin))"
-                  case .fair: return "微溫 \(String(format: "%.1f°C / %.1fK", estimatedCelsius, estimatedKelvin))"
-                  case .serious: return "降頻 \(String(format: "%.1f°C / %.1fK", estimatedCelsius, estimatedKelvin))"
-                  case .critical: return "過熱 \(String(format: "%.1f°C / %.1fK", estimatedCelsius, estimatedKelvin))"
-                  @unknown default: return "正常"
-                  }
-              }
 
               func start() {
                   let net = readNetworkBytes()
@@ -219,7 +166,6 @@ jobs:
                   prevTxBytes = net.tx
                   lastSampleTime = Date().timeIntervalSince1970
                   _ = readCPU()
-                  sampleMemory()
 
                   displayLink?.invalidate()
                   let link = CADisplayLink(target: self, selector: #selector(onFrame(_:)))
@@ -228,10 +174,11 @@ jobs:
 
                   sampleTimer?.invalidate()
                   let t = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
-                      self?.sample()
+                      self?.sampleAndEmit()
                   }
                   RunLoop.main.add(t, forMode: .common)
                   sampleTimer = t
+                  sampleAndEmit()
               }
 
               func stop() {
@@ -249,54 +196,69 @@ jobs:
                   frameCounter += 1
                   let elapsed = link.timestamp - lastFrameTimestamp
                   if elapsed >= 0.5 {
-                      fps = min(Double(maxRefreshRate), Double(frameCounter) / elapsed)
+                      currentFps = min(Double(maxRefreshRate), Double(frameCounter) / elapsed)
                       frameCounter = 0
                       lastFrameTimestamp = link.timestamp
                   }
               }
 
-              private func sample() {
+              private func sampleAndEmit() {
                   let now = Date().timeIntervalSince1970
                   let dt = max(0.2, now - lastSampleTime)
                   lastSampleTime = now
 
                   let cpu = readCPU()
-                  pCoreUsage = cpu.pCore
-                  eCoreUsage = cpu.eCore
-                  totalCpuUsage = cpu.total
-                  eCoreCount = cpu.eCount
-                  pCoreCount = cpu.pCount
-
-                  totalCpuHistory.append(cpu.total)
-                  if totalCpuHistory.count > 60 { totalCpuHistory.removeFirst() }
-                  eCoreHistory.append(cpu.eCore)
-                  if eCoreHistory.count > 60 { eCoreHistory.removeFirst() }
-                  pCoreHistory.append(cpu.pCore)
-                  if pCoreHistory.count > 60 { pCoreHistory.removeFirst() }
-
-                  sampleMemory()
-                  thermalState = ProcessInfo.processInfo.thermalState
-
+                  let mem = readMemory()
                   let net = readNetworkBytes()
+
                   let rawDown = net.rx >= prevRxBytes ? (net.rx - prevRxBytes) : 0
                   let rawUp = net.tx >= prevTxBytes ? (net.tx - prevTxBytes) : 0
                   prevRxBytes = net.rx
                   prevTxBytes = net.tx
 
-                  let dMB = (Double(rawDown) / dt) / 1_048_576.0
-                  let uMB = (Double(rawUp) / dt) / 1_048_576.0
-                  let sMB = dMB + uMB
+                  let downMB = (Double(rawDown) / dt) / 1_048_576.0
+                  let upMB = (Double(rawUp) / dt) / 1_048_576.0
 
-                  downMBps = dMB
-                  upMBps = uMB
-                  totalMBps = sMB
+                  let state = ProcessInfo.processInfo.thermalState
+                  let thermalLevel: Int
+                  let tempC: Double
+                  let thermalName: String
+                  switch state {
+                  case .nominal:
+                      thermalLevel = 0; tempC = 34.5; thermalName = "正常"
+                  case .fair:
+                      thermalLevel = 1; tempC = 40.2; thermalName = "微溫"
+                  case .serious:
+                      thermalLevel = 2; tempC = 45.8; thermalName = "降頻警戒"
+                  case .critical:
+                      thermalLevel = 3; tempC = 50.0; thermalName = "過熱保護"
+                  @unknown default:
+                      thermalLevel = 0; tempC = 35.0; thermalName = "正常"
+                  }
+                  let tempK = tempC + 273.15
 
-                  downHistory.append(dMB)
-                  if downHistory.count > 60 { downHistory.removeFirst() }
-                  upHistory.append(uMB)
-                  if upHistory.count > 60 { upHistory.removeFirst() }
-                  sumNetHistory.append(sMB)
-                  if sumNetHistory.count > 60 { sumNetHistory.removeFirst() }
+                  let payload: [String: Any] = [
+                      "ramPct": mem.pct,
+                      "ramUsed": mem.usedGB,
+                      "ramTotal": mem.totalGB,
+                      "upMB": upMB,
+                      "downMB": downMB,
+                      "totalCpu": cpu.total,
+                      "eCpu": cpu.eCore,
+                      "pCpu": cpu.pCore,
+                      "eCount": cpu.eCount,
+                      "pCount": cpu.pCount,
+                      "fps": currentFps,
+                      "thermalLevel": thermalLevel,
+                      "thermalName": thermalName,
+                      "tempC": tempC,
+                      "tempK": tempK
+                  ]
+
+                  if let data = try? JSONSerialization.data(withJSONObject: payload),
+                     let jsonStr = String(data: data, encoding: .utf8) {
+                      onTelemetryJSON?(jsonStr)
+                  }
               }
 
               private func readCPU() -> (pCore: Double, eCore: Double, total: Double, eCount: Int, pCount: Int) {
@@ -347,7 +309,8 @@ jobs:
                   return (pAvg, eAvg, tAvg, eCnt, pCnt)
               }
 
-              private func sampleMemory() {
+              private func readMemory() -> (pct: Double, usedGB: Double, totalGB: Double) {
+                  let totalGB = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824.0
                   var stats = vm_statistics64()
                   var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.size / MemoryLayout<integer_t>.size)
                   let kr = withUnsafeMutablePointer(to: &stats) {
@@ -355,11 +318,11 @@ jobs:
                           host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count)
                       }
                   }
-                  guard kr == KERN_SUCCESS else { return }
+                  guard kr == KERN_SUCCESS else { return (0, 0, totalGB) }
                   let pageSize = Double(vm_kernel_page_size)
-                  let used = (Double(stats.active_count) + Double(stats.wire_count) + Double(stats.compressor_page_count)) * pageSize / 1_073_741_824.0
-                  ramUsedGB = used
-                  ramPercent = min(100.0, (used / max(1.0, ramTotalGB)) * 100.0)
+                  let usedGB = (Double(stats.active_count) + Double(stats.wire_count) + Double(stats.compressor_page_count)) * pageSize / 1_073_741_824.0
+                  let pct = min(100.0, (usedGB / max(1.0, totalGB)) * 100.0)
+                  return (pct, usedGB, totalGB)
               }
 
               private func readNetworkBytes() -> (rx: UInt64, tx: UInt64) {
@@ -390,17 +353,7 @@ jobs:
           cat << 'EOF' > Sources/SpeedEngine.swift
           import Foundation
 
-          enum NetMode: String, CaseIterable {
-              case dual = "雙向全開"
-              case upload = "僅上傳"
-              case download = "僅下載"
-              case paused = "暫停測速"
-          }
-
-          final class SpeedEngine: ObservableObject {
-              @Published var mode: NetMode = .paused
-              @Published var customEndpoint: String = ""
-
+          final class SpeedEngine {
               private var tasks: [URLSessionTask] = []
               private var isRunning = false
               private let session: URLSession
@@ -414,21 +367,10 @@ jobs:
                   self.session = URLSession(configuration: cfg)
               }
 
-              func setMode(_ newMode: NetMode) {
-                  mode = newMode
+              func setMode(_ mode: String, customEndpoint: String) {
                   stopWorkers()
-                  if newMode != .paused {
-                      startWorkers(for: newMode)
-                  }
-              }
+                  guard mode != "paused" else { return }
 
-              private func stopWorkers() {
-                  isRunning = false
-                  for t in tasks { t.cancel() }
-                  tasks.removeAll()
-              }
-
-              private func startWorkers(for activeMode: NetMode) {
                   isRunning = true
                   let trimmed = customEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
                   let customURL = URL(string: trimmed)
@@ -437,17 +379,23 @@ jobs:
                   let dlURL = hasCustom ? customURL! : URL(string: "https://speed.cloudflare.com/__down?bytes=25000000")!
                   let ulURL = hasCustom ? customURL! : URL(string: "https://speed.cloudflare.com/__up")!
 
-                  switch activeMode {
-                  case .dual:
+                  switch mode {
+                  case "dual":
                       for _ in 0..<4 { spawnDownload(url: dlURL) }
                       for _ in 0..<4 { spawnUpload(url: ulURL) }
-                  case .download:
+                  case "download":
                       for _ in 0..<8 { spawnDownload(url: dlURL) }
-                  case .upload:
+                  case "upload":
                       for _ in 0..<8 { spawnUpload(url: ulURL) }
-                  case .paused:
+                  default:
                       break
                   }
+              }
+
+              private func stopWorkers() {
+                  isRunning = false
+                  for t in tasks { t.cancel() }
+                  tasks.removeAll()
               }
 
               private func spawnDownload(url: URL) {
@@ -478,709 +426,667 @@ jobs:
           }
           EOF
 
-          cat << 'EOF' > Sources/HudRenderer.swift
-          import UIKit
-
-          enum HudRenderer {
-              static func renderImage(monitor: SystemMonitor?, phase: CGFloat, size: CGSize) -> UIImage {
-                  let renderer = UIGraphicsImageRenderer(size: size)
-                  return renderer.image { ctx in
-                      let cg = ctx.cgContext
-                      let w = size.width
-                      let h = size.height
-                      let fullRect = CGRect(x: 0, y: 0, width: w, height: h)
-
-                      // 彩虹外框漸層底
-                      let cs = CGColorSpaceCreateDeviceRGB()
-                      let rainbowCGColors: [CGColor] = [
-                          UIColor(red: 1.00, green: 0.22, blue: 0.35, alpha: 1).cgColor,
-                          UIColor(red: 1.00, green: 0.58, blue: 0.00, alpha: 1).cgColor,
-                          UIColor(red: 0.98, green: 0.84, blue: 0.05, alpha: 1).cgColor,
-                          UIColor(red: 0.12, green: 0.84, blue: 0.45, alpha: 1).cgColor,
-                          UIColor(red: 0.05, green: 0.78, blue: 0.96, alpha: 1).cgColor,
-                          UIColor(red: 0.25, green: 0.45, blue: 1.00, alpha: 1).cgColor,
-                          UIColor(red: 0.72, green: 0.25, blue: 0.96, alpha: 1).cgColor,
-                          UIColor(red: 1.00, green: 0.22, blue: 0.35, alpha: 1).cgColor
-                      ]
-                      let outerPath = UIBezierPath(roundedRect: fullRect, cornerRadius: 34)
-                      cg.saveGState()
-                      outerPath.addClip()
-
-                      let shiftX = cos(phase * 2 * .pi) * (w * 0.22)
-                      let shiftY = sin(phase * 2 * .pi) * (h * 0.22)
-                      if let grad = CGGradient(colorsSpace: cs, colors: rainbowCGColors as CFArray, locations: nil) {
-                          cg.drawLinearGradient(
-                              grad,
-                              start: CGPoint(x: -w * 0.1 + shiftX, y: -h * 0.1 + shiftY),
-                              end: CGPoint(x: w * 1.1 + shiftX, y: h * 1.1 + shiftY),
-                              options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
-                          )
-                      }
-                      cg.restoreGState()
-
-                      // 內部霧面淺銀白圓角卡片
-                      let inset: CGFloat = 12
-                      let innerRect = fullRect.insetBy(dx: inset, dy: inset)
-                      let innerPath = UIBezierPath(roundedRect: innerRect, cornerRadius: 24)
-                      UIColor(red: 0.96, green: 0.97, blue: 0.99, alpha: 0.94).setFill()
-                      innerPath.fill()
-
-                      let m = monitor
-                      let ramPct = m?.ramPercent ?? 0
-                      let ramUsed = m?.ramUsedGB ?? 0
-                      let ramTot = m?.ramTotalGB ?? 6
-                      let upMB = m?.upMBps ?? 0
-                      let downMB = m?.downMBps ?? 0
-                      let sumMB = m?.totalMBps ?? 0
-                      let totalCpu = m?.totalCpuUsage ?? 0
-                      let eCpu = m?.eCoreUsage ?? 0
-                      let pCpu = m?.pCoreUsage ?? 0
-                      let eCnt = m?.eCoreCount ?? 4
-                      let pCnt = m?.pCoreCount ?? 2
-                      let fps = m?.fps ?? 60
-                      let dotColor = m?.thermalDotColor ?? UIColor.systemGreen
-
-                      let topY = innerRect.minY + 14
-                      let topH: CGFloat = 128
-                      let colW = innerRect.width / 4.0
-
-                      // 頂部四欄分隔線
-                      cg.setStrokeColor(UIColor.black.withAlphaComponent(0.08).cgColor)
-                      cg.setLineWidth(1.5)
-                      for c in 1...3 {
-                          let x = innerRect.minX + colW * CGFloat(c)
-                          cg.move(to: CGPoint(x: x, y: topY + 6))
-                          cg.addLine(to: CGPoint(x: x, y: topY + topH - 6))
-                      }
-                      // 橫向分隔線
-                      let midY = topY + topH + 10
-                      cg.move(to: CGPoint(x: innerRect.minX + 16, y: midY))
-                      cg.addLine(to: CGPoint(x: innerRect.maxX - 16, y: midY))
-                      cg.strokePath()
-
-                      let labelFont = UIFont.systemFont(ofSize: 20, weight: .bold)
-                      let bigFont = UIFont.systemFont(ofSize: 42, weight: .heavy)
-                      let medBigFont = UIFont.systemFont(ofSize: 32, weight: .heavy)
-                      let subFont = UIFont.systemFont(ofSize: 19, weight: .bold)
-
-                      let darkInk = UIColor(red: 0.11, green: 0.14, blue: 0.19, alpha: 1.0)
-                      let pinkTitle = UIColor(red: 0.88, green: 0.16, blue: 0.44, alpha: 1.0)
-                      let blueTitle = UIColor(red: 0.18, green: 0.44, blue: 0.92, alpha: 1.0)
-                      let orangeTitle = UIColor(red: 0.90, green: 0.36, blue: 0.12, alpha: 1.0)
-                      let grayTitle = UIColor(red: 0.42, green: 0.47, blue: 0.54, alpha: 1.0)
-
-                      // 第 1 欄：RAM
-                      let c1X = innerRect.minX + 18
-                      NSString(string: "RAM").draw(at: CGPoint(x: c1X, y: topY + 4), withAttributes: [.font: labelFont, .foregroundColor: pinkTitle])
-                      NSString(string: String(format: "%.0f%%", ramPct)).draw(at: CGPoint(x: c1X, y: topY + 34), withAttributes: [.font: bigFont, .foregroundColor: darkInk])
-                      NSString(string: String(format: "%.1f/%.1fG", ramUsed, ramTot)).draw(at: CGPoint(x: c1X, y: topY + 92), withAttributes: [.font: subFont, .foregroundColor: grayTitle])
-
-                      // 第 2 欄：ネットワーク
-                      let c2X = innerRect.minX + colW + 14
-                      NSString(string: "ネットワーク").draw(at: CGPoint(x: c2X, y: topY + 4), withAttributes: [.font: labelFont, .foregroundColor: blueTitle])
-                      NSString(string: String(format: "↑%.1f ↓%.1f", upMB, downMB)).draw(at: CGPoint(x: c2X, y: topY + 40), withAttributes: [.font: medBigFont, .foregroundColor: darkInk])
-                      NSString(string: String(format: "Σ %.1f MB/s", sumMB)).draw(at: CGPoint(x: c2X, y: topY + 92), withAttributes: [.font: subFont, .foregroundColor: orangeTitle])
-
-                      // 第 3 欄：CPU (實測值)
-                      let c3X = innerRect.minX + colW * 2 + 16
-                      NSString(string: "CPU (實測值)").draw(at: CGPoint(x: c3X, y: topY + 4), withAttributes: [.font: labelFont, .foregroundColor: orangeTitle])
-                      NSString(string: String(format: "%.0f%%", totalCpu)).draw(at: CGPoint(x: c3X, y: topY + 34), withAttributes: [.font: bigFont, .foregroundColor: darkInk])
-                      NSString(string: String(format: "E:%.0f%% P:%.0f%%", eCpu, pCpu)).draw(at: CGPoint(x: c3X, y: topY + 92), withAttributes: [.font: subFont, .foregroundColor: UIColor(red: 0.65, green: 0.35, blue: 0.14, alpha: 1.0)])
-
-                      // 第 4 欄：fps + 熱狀態色點
-                      let c4X = innerRect.minX + colW * 3 + 18
-                      NSString(string: "fps").draw(at: CGPoint(x: c4X, y: topY + 4), withAttributes: [.font: labelFont, .foregroundColor: grayTitle])
-                      dotColor.setFill()
-                      UIBezierPath(ovalIn: CGRect(x: c4X + 42, y: topY + 10, width: 12, height: 12)).fill()
-                      NSString(string: String(format: "%.0f", fps)).draw(at: CGPoint(x: c4X, y: topY + 34), withAttributes: [.font: bigFont, .foregroundColor: darkInk])
-                      NSString(string: "1s採/0.5s繪").draw(at: CGPoint(x: c4X, y: topY + 92), withAttributes: [.font: subFont, .foregroundColor: grayTitle])
-
-                      // 底部雙 60 秒即時折線圖區
-                      let chartAreaY = midY + 12
-                      let chartAreaH = innerRect.maxY - chartAreaY - 14
-                      let halfW = (innerRect.width - 44) / 2.0
-
-                      let leftChartRect = CGRect(x: innerRect.minX + 16, y: chartAreaY, width: halfW, height: chartAreaH)
-                      let rightChartRect = CGRect(x: leftChartRect.maxX + 12, y: chartAreaY, width: halfW, height: chartAreaH)
-
-                      // 左圖：60秒 ネットワーク
-                      drawNetChart(
-                          cg: cg,
-                          rect: leftChartRect,
-                          up: m?.upHistory ?? [],
-                          down: m?.downHistory ?? [],
-                          sum: m?.sumNetHistory ?? []
-                      )
-
-                      // 右圖：60秒 CPU (實測值)
-                      drawCpuChart(
-                          cg: cg,
-                          rect: rightChartRect,
-                          total: m?.totalCpuHistory ?? [],
-                          eCore: m?.eCoreHistory ?? [],
-                          pCore: m?.pCoreHistory ?? [],
-                          eCount: eCnt,
-                          pCount: pCnt
-                      )
-                  }
-              }
-
-              private static func drawNetChart(cg: CGContext, rect: CGRect, up: [Double], down: [Double], sum: [Double]) {
-                  UIColor.white.withAlphaComponent(0.72).setFill()
-                  UIBezierPath(roundedRect: rect, cornerRadius: 16).fill()
-
-                  let titleFont = UIFont.systemFont(ofSize: 18, weight: .bold)
-                  let legFont = UIFont.systemFont(ofSize: 16, weight: .bold)
-                  let padX: CGFloat = 14
-
-                  NSString(string: "60秒 ネットワーク").draw(at: CGPoint(x: rect.minX + padX, y: rect.minY + 10), withAttributes: [.font: titleFont, .foregroundColor: UIColor(red: 0.16, green: 0.22, blue: 0.30, alpha: 1.0)])
-
-                  let legY = rect.minY + 36
-                  NSString(string: "↑上傳").draw(at: CGPoint(x: rect.minX + padX, y: legY), withAttributes: [.font: legFont, .foregroundColor: UIColor.systemBlue])
-                  NSString(string: "↓下載").draw(at: CGPoint(x: rect.minX + padX + 74, y: legY), withAttributes: [.font: legFont, .foregroundColor: UIColor.systemGreen])
-                  NSString(string: "Σ加總").draw(at: CGPoint(x: rect.minX + padX + 148, y: legY), withAttributes: [.font: legFont, .foregroundColor: UIColor.systemOrange])
-
-                  let plotRect = CGRect(x: rect.minX + padX, y: rect.minY + 66, width: rect.width - padX * 2, height: rect.height - 78)
-                  drawGrid(cg: cg, rect: plotRect)
-
-                  let maxVal = max(5.0, (sum.max() ?? 5.0) * 1.15)
-                  plotLine(cg: cg, rect: plotRect, data: down, maxVal: maxVal, color: UIColor.systemGreen, width: 3.0)
-                  plotLine(cg: cg, rect: plotRect, data: up, maxVal: maxVal, color: UIColor.systemBlue, width: 3.0)
-                  plotLine(cg: cg, rect: plotRect, data: sum, maxVal: maxVal, color: UIColor.systemOrange, width: 3.4)
-              }
-
-              private static func drawCpuChart(cg: CGContext, rect: CGRect, total: [Double], eCore: [Double], pCore: [Double], eCount: Int, pCount: Int) {
-                  UIColor.white.withAlphaComponent(0.72).setFill()
-                  UIBezierPath(roundedRect: rect, cornerRadius: 16).fill()
-
-                  let titleFont = UIFont.systemFont(ofSize: 18, weight: .bold)
-                  let legFont = UIFont.systemFont(ofSize: 16, weight: .bold)
-                  let scaleFont = UIFont.systemFont(ofSize: 15, weight: .semibold)
-                  let padX: CGFloat = 14
-
-                  NSString(string: "60秒 CPU (實測值)").draw(at: CGPoint(x: rect.minX + padX, y: rect.minY + 10), withAttributes: [.font: titleFont, .foregroundColor: UIColor(red: 0.16, green: 0.22, blue: 0.30, alpha: 1.0)])
-                  NSString(string: "0~100%").draw(at: CGPoint(x: rect.maxX - 82, y: rect.minY + 12), withAttributes: [.font: scaleFont, .foregroundColor: UIColor.gray])
-
-                  let legY = rect.minY + 36
-                  NSString(string: "●全部").draw(at: CGPoint(x: rect.minX + padX, y: legY), withAttributes: [.font: legFont, .foregroundColor: UIColor.systemOrange])
-                  NSString(string: "●\(eCount)節能").draw(at: CGPoint(x: rect.minX + padX + 74, y: legY), withAttributes: [.font: legFont, .foregroundColor: UIColor.systemGreen])
-                  NSString(string: "●\(pCount)效能").draw(at: CGPoint(x: rect.minX + padX + 156, y: legY), withAttributes: [.font: legFont, .foregroundColor: UIColor.systemPink])
-
-                  let plotRect = CGRect(x: rect.minX + padX, y: rect.minY + 66, width: rect.width - padX * 2, height: rect.height - 78)
-                  drawGrid(cg: cg, rect: plotRect)
-
-                  plotLine(cg: cg, rect: plotRect, data: eCore, maxVal: 100.0, color: UIColor.systemGreen, width: 3.0)
-                  plotLine(cg: cg, rect: plotRect, data: pCore, maxVal: 100.0, color: UIColor.systemPink, width: 3.0)
-                  plotLine(cg: cg, rect: plotRect, data: total, maxVal: 100.0, color: UIColor.systemOrange, width: 3.4)
-              }
-
-              private static func drawGrid(cg: CGContext, rect: CGRect) {
-                  cg.setStrokeColor(UIColor.black.withAlphaComponent(0.07).cgColor)
-                  cg.setLineWidth(1.2)
-                  for step in 0...2 {
-                      let y = rect.minY + rect.height * CGFloat(step) / 2.0
-                      cg.move(to: CGPoint(x: rect.minX, y: y))
-                      cg.addLine(to: CGPoint(x: rect.maxX, y: y))
-                  }
-                  cg.strokePath()
-              }
-
-              private static func plotLine(cg: CGContext, rect: CGRect, data: [Double], maxVal: Double, color: UIColor, width: CGFloat) {
-                  guard data.count > 1 else { return }
-                  cg.saveGState()
-                  cg.setStrokeColor(color.cgColor)
-                  cg.setLineWidth(width)
-                  cg.setLineJoin(.round)
-                  cg.setLineCap(.round)
-                  for (i, val) in data.enumerated() {
-                      let clamped = max(0.0, min(maxVal, val))
-                      let x = rect.minX + CGFloat(i) / CGFloat(data.count - 1) * rect.width
-                      let y = rect.maxY - CGFloat(clamped / maxVal) * rect.height
-                      if i == 0 { cg.move(to: CGPoint(x: x, y: y)) }
-                      else { cg.addLine(to: CGPoint(x: x, y: y)) }
-                  }
-                  cg.strokePath()
-                  cg.restoreGState()
-              }
-          }
-          EOF
-
-          cat << 'EOF' > Sources/PipHudController.swift
-          import Foundation
-          import UIKit
-          import AVKit
-          import AVFoundation
-          import CoreMedia
-          import CoreVideo
-          import Combine
-
-          final class PipHudController: NSObject, ObservableObject, AVPictureInPictureControllerDelegate, AVPictureInPictureSampleBufferPlaybackDelegate {
-              @Published var isPipActive = false
-              @Published var previewImage: UIImage?
-
-              let displayLayer = AVSampleBufferDisplayLayer()
-              private var pipController: AVPictureInPictureController?
-              private var renderTimer: Timer?
-              private weak var monitor: SystemMonitor?
-              private var phase: CGFloat = 0
-              private var isConfigured = false
-
-              func setup(monitor: SystemMonitor) {
-                  self.monitor = monitor
-                  guard !isConfigured else {
-                      enqueueFrame()
-                      return
-                  }
-                  isConfigured = true
-
-                  displayLayer.videoGravity = .resizeAspect
-                  displayLayer.preventsDisplaySleepDuringVideoPlayback = false
-
-                  var timebase: CMTimebase?
-                  let hostClock = CMClockGetHostTimeClock()
-                  CMTimebaseCreateWithSourceClock(
-                      allocator: kCFAllocatorDefault,
-                      sourceClock: hostClock,
-                      timebaseOut: &timebase
-                  )
-                  if let tb = timebase {
-                      CMTimebaseSetTime(tb, time: CMClockGetTime(hostClock))
-                      CMTimebaseSetRate(tb, rate: 1.0)
-                      displayLayer.controlTimebase = tb
-                  }
-
-                  startRendering()
-
-                  guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
-                  let source = AVPictureInPictureController.ContentSource(
-                      sampleBufferDisplayLayer: displayLayer,
-                      playbackDelegate: self
-                  )
-                  let controller = AVPictureInPictureController(contentSource: source)
-                  controller.delegate = self
-                  controller.canStartPictureInPictureAutomaticallyFromInline = true
-                  self.pipController = controller
-              }
-
-              func startEightThreadAndPip(speedEngine: SpeedEngine) {
-                  SilentAudioKeeper.shared.start()
-                  if speedEngine.mode == .paused {
-                      speedEngine.setMode(.dual)
-                  }
-                  togglePiP()
-              }
-
-              func togglePiP() {
-                  SilentAudioKeeper.shared.start()
-                  enqueueFrame()
-                  guard let pip = pipController else { return }
-                  if pip.isPictureInPictureActive {
-                      pip.stopPictureInPicture()
-                  } else {
-                      pip.invalidatePlaybackState()
-                      DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                          pip.startPictureInPicture()
-                      }
-                  }
-              }
-
-              private func startRendering() {
-                  renderTimer?.invalidate()
-                  for _ in 0..<2 { enqueueFrame() }
-                  let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
-                      self?.enqueueFrame()
-                  }
-                  RunLoop.main.add(t, forMode: .common)
-                  renderTimer = t
-              }
-
-              func enqueueFrame() {
-                  phase = (phase + 0.04).truncatingRemainder(dividingBy: 1.0)
-                  let size = CGSize(width: 960, height: 460)
-                  let image = HudRenderer.renderImage(monitor: monitor, phase: phase, size: size)
-                  DispatchQueue.main.async {
-                      self.previewImage = image
-                  }
-
-                  guard let buffer = makeSampleBuffer(from: image, size: size) else { return }
-                  if displayLayer.status == .failed {
-                      displayLayer.flush()
-                  }
-                  displayLayer.enqueue(buffer)
-              }
-
-              private func makeSampleBuffer(from image: UIImage, size: CGSize) -> CMSampleBuffer? {
-                  let width = Int(size.width)
-                  let height = Int(size.height)
-                  guard let cgImage = image.cgImage else { return nil }
-
-                  // 必須加入 IOSurfaceProperties，跨行程 SpringBoard PiP 視窗才不會變成全黑
-                  var pixelBuffer: CVPixelBuffer?
-                  let attrs: [String: Any] = [
-                      kCVPixelBufferCGImageCompatibilityKey as String: true,
-                      kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
-                      kCVPixelBufferIOSurfacePropertiesKey as String: [:]
-                  ]
-                  let status = CVPixelBufferCreate(
-                      kCFAllocatorDefault,
-                      width,
-                      height,
-                      kCVPixelFormatType_32BGRA,
-                      attrs as CFDictionary,
-                      &pixelBuffer
-                  )
-                  guard status == kCVReturnSuccess, let pb = pixelBuffer else { return nil }
-
-                  CVPixelBufferLockBaseAddress(pb, [])
-                  if let base = CVPixelBufferGetBaseAddress(pb) {
-                      let cs = CGColorSpaceCreateDeviceRGB()
-                      if let bmp = CGContext(
-                          data: base,
-                          width: width,
-                          height: height,
-                          bitsPerComponent: 8,
-                          bytesPerRow: CVPixelBufferGetBytesPerRow(pb),
-                          space: cs,
-                          bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-                      ) {
-                          bmp.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-                      }
-                  }
-                  CVPixelBufferUnlockBaseAddress(pb, [])
-
-                  var formatDesc: CMVideoFormatDescription?
-                  CMVideoFormatDescriptionCreateForImageBuffer(
-                      allocator: kCFAllocatorDefault,
-                      imageBuffer: pb,
-                      formatDescriptionOut: &formatDesc
-                  )
-                  guard let fmt = formatDesc else { return nil }
-
-                  let now = CMClockGetTime(CMClockGetHostTimeClock())
-                  var timing = CMSampleTimingInfo(
-                      duration: CMTime(value: 1, timescale: 2),
-                      presentationTimeStamp: now,
-                      decodeTimeStamp: .invalid
-                  )
-                  var sampleBuffer: CMSampleBuffer?
-                  CMSampleBufferCreateReadyWithImageBuffer(
-                      allocator: kCFAllocatorDefault,
-                      imageBuffer: pb,
-                      formatDescription: fmt,
-                      sampleTiming: &timing,
-                      sampleBufferOut: &sampleBuffer
-                  )
-
-                  if let sb = sampleBuffer,
-                     let attachments = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: true) {
-                      let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
-                      CFDictionarySetValue(
-                          dict,
-                          Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
-                          Unmanaged.passUnretained(kCFBooleanTrue).toOpaque()
-                      )
-                  }
-                  return sampleBuffer
-              }
-
-              func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-                  isPipActive = true
-              }
-
-              func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-                  isPipActive = false
-              }
-
-              func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, setPlaying playing: Bool) {}
-              func pictureInPictureControllerTimeRangeForPlayback(_ pictureInPictureController: AVPictureInPictureController) -> CMTimeRange {
-                  CMTimeRange(start: .zero, duration: .positiveInfinity)
-              }
-              func pictureInPictureControllerIsPlaybackPaused(_ pictureInPictureController: AVPictureInPictureController) -> Bool { false }
-              func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, didTransitionToRenderSize newRenderSize: CMVideoDimensions) {}
-              func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, skipByInterval skipInterval: CMTime, completion completionHandler: @escaping () -> Void) {
-                  completionHandler()
-              }
-          }
-          EOF
-
           cat << 'EOF' > Sources/ContentView.swift
           import SwiftUI
-          import AVKit
-          import PhotosUI
+          import WebKit
 
-          enum BgTheme: String, CaseIterable {
-              case grayGradient = "漸層灰背景"
-              case dynamicRain = "動態雨景"
-              case customMedia = "載入照片/影片"
-          }
+          final class WebCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+              let monitor = SystemMonitor()
+              let speedEngine = SpeedEngine()
+              weak var webView: WKWebView?
 
-          final class DisplayLayerHostUIView: UIView {
-              let displayLayer: AVSampleBufferDisplayLayer
-              var onAttach: (() -> Void)?
-
-              init(layer: AVSampleBufferDisplayLayer) {
-                  self.displayLayer = layer
-                  super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 154))
-                  self.backgroundColor = .clear
-                  self.layer.addSublayer(layer)
-              }
-
-              required init?(coder: NSCoder) { fatalError() }
-
-              override func layoutSubviews() {
-                  super.layoutSubviews()
-                  CATransaction.begin()
-                  CATransaction.setDisableActions(true)
-                  displayLayer.frame = bounds
-                  CATransaction.commit()
-              }
-
-              override func didMoveToWindow() {
-                  super.didMoveToWindow()
-                  if window != nil { onAttach?() }
-              }
-          }
-
-          struct SampleBufferHostView: UIViewRepresentable {
-              let layer: AVSampleBufferDisplayLayer
-              let onAttach: () -> Void
-
-              func makeUIView(context: Context) -> DisplayLayerHostUIView {
-                  let v = DisplayLayerHostUIView(layer: layer)
-                  v.onAttach = onAttach
-                  return v
-              }
-
-              func updateUIView(_ uiView: DisplayLayerHostUIView, context: Context) {
-                  uiView.displayLayer.frame = uiView.bounds
-              }
-          }
-
-          struct DynamicRainView: View {
-              var body: some View {
-                  TimelineView(.animation) { timeline in
-                      Canvas { context, size in
-                          let t = timeline.date.timeIntervalSinceReferenceDate
-                          let grad = Gradient(colors: [
-                              Color(red: 0.12, green: 0.17, blue: 0.25),
-                              Color(red: 0.22, green: 0.30, blue: 0.40)
-                          ])
-                          context.fill(
-                              Path(CGRect(origin: .zero, size: size)),
-                              with: .linearGradient(grad, startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height))
-                          )
-
-                          for i in 0..<75 {
-                              let seed = Double(i) * 137.5
-                              let x = CGFloat((seed.truncatingRemainder(dividingBy: 100.0)) / 100.0) * size.width
-                              let speed = 380.0 + (Double(i % 7) * 65.0)
-                              let y = CGFloat((t * speed + seed * 19.0).truncatingRemainder(dividingBy: Double(size.height + 60))) - 30
-                              var drop = Path()
-                              drop.move(to: CGPoint(x: x, y: y))
-                              drop.addLine(to: CGPoint(x: x - 3, y: y + 22))
-                              context.stroke(drop, with: .color(Color.white.opacity(0.28)), lineWidth: 1.3)
-                          }
+              override init() {
+                  super.init()
+                  monitor.onTelemetryJSON = { [weak self] json in
+                      DispatchQueue.main.async {
+                          self?.webView?.evaluateJavaScript("if(window.updateNativeTelemetry){window.updateNativeTelemetry(\(json));}", completionHandler: nil)
                       }
                   }
-                  .ignoresSafeArea()
               }
+
+              func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+                  guard message.name == "hudBridge",
+                        let dict = message.body as? [String: Any],
+                        let action = dict["action"] as? String else { return }
+
+                  SilentAudioKeeper.shared.start()
+                  if action == "setMode" {
+                      let mode = dict["mode"] as? String ?? "paused"
+                      let url = dict["url"] as? String ?? ""
+                      speedEngine.setMode(mode, customEndpoint: url)
+                  }
+              }
+
+              func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+                  monitor.start()
+              }
+          }
+
+          struct HudWebView: UIViewRepresentable {
+              @StateObject private var holder = CoordinatorHolder()
+
+              final class CoordinatorHolder: ObservableObject {
+                  let coordinator = WebCoordinator()
+              }
+
+              func makeUIView(context: Context) -> WKWebView {
+                  let contentController = WKUserContentController()
+                  contentController.add(holder.coordinator, name: "hudBridge")
+
+                  let config = WKWebViewConfiguration()
+                  config.userContentController = contentController
+                  config.allowsInlineMediaPlayback = true
+                  config.allowsPictureInPictureMediaPlayback = true
+                  config.mediaTypesRequiringUserActionForPlayback = []
+
+                  let webView = WKWebView(frame: .zero, configuration: config)
+                  webView.navigationDelegate = holder.coordinator
+                  webView.isOpaque = false
+                  webView.backgroundColor = .clear
+                  webView.scrollView.bounces = true
+                  holder.coordinator.webView = webView
+
+                  if let htmlURL = Bundle.main.url(forResource: "hud", withExtension: "html") {
+                      webView.loadFileURL(htmlURL, allowingReadAccessTo: htmlURL.deletingLastPathComponent())
+                  }
+                  return webView
+              }
+
+              func updateUIView(_ uiView: WKWebView, context: Context) {}
           }
 
           struct ContentView: View {
-              @StateObject private var monitor = SystemMonitor()
-              @StateObject private var speedEngine = SpeedEngine()
-              @StateObject private var pip = PipHudController()
-
-              @State private var bgTheme: BgTheme = .grayGradient
-              @State private var selectedPhotoItem: PhotosPickerItem?
-              @State private var customBgImage: UIImage?
-              @State private var showPhotoPicker = false
-
               var body: some View {
-                  ZStack {
-                      // 三種背景切換
-                      backgroundLayer
-
-                      ScrollView {
-                          VStack(spacing: 14) {
-                              // 頂部粉藍漸層大膠囊按鈕
-                              Button(action: {
-                                  pip.startEightThreadAndPip(speedEngine: speedEngine)
-                              }) {
-                                  Text(pip.isPipActive ? "八線測速運行中 • 點擊收回畫中畫" : "點此啟動八線測速 + 彈出大字體畫中畫")
-                                      .font(.system(size: 16, weight: .bold))
-                                      .foregroundColor(.white)
-                                      .frame(maxWidth: .infinity)
-                                      .padding(.vertical, 15)
-                                      .background(
-                                          LinearGradient(
-                                              colors: [
-                                                  Color(red: 0.96, green: 0.16, blue: 0.45),
-                                                  Color(red: 0.08, green: 0.47, blue: 0.98)
-                                              ],
-                                              startPoint: .leading,
-                                              endPoint: .trailing
-                                          )
-                                      )
-                                      .clipShape(Capsule())
-                                      .shadow(color: Color.blue.opacity(0.25), radius: 8, y: 4)
-                              }
-
-                              // 四顆測速模式按鈕列
-                              HStack(spacing: 8) {
-                                  ForEach(NetMode.allCases, id: \.self) { m in
-                                      let selected = (speedEngine.mode == m)
-                                      Button(action: { speedEngine.setMode(m) }) {
-                                          Text(m.rawValue)
-                                              .font(.system(size: 14, weight: selected ? .bold : .medium))
-                                              .foregroundColor(selected ? Color(red: 0.08, green: 0.44, blue: 0.95) : Color(red: 0.25, green: 0.30, blue: 0.38))
-                                              .frame(maxWidth: .infinity)
-                                              .padding(.vertical, 10)
-                                              .background(
-                                                  RoundedRectangle(cornerRadius: 11)
-                                                      .fill(selected ? Color.blue.opacity(0.08) : Color.white.opacity(0.88))
-                                              )
-                                              .overlay(
-                                                  RoundedRectangle(cornerRadius: 11)
-                                                      .stroke(selected ? Color(red: 0.08, green: 0.44, blue: 0.95) : Color.black.opacity(0.12), lineWidth: selected ? 1.8 : 1)
-                                              )
-                                      }
-                                  }
-                              }
-
-                              // 三顆背景切換按鈕列
-                              HStack(spacing: 8) {
-                                  ForEach(BgTheme.allCases, id: \.self) { theme in
-                                      let selected = (bgTheme == theme)
-                                      Button(action: {
-                                          bgTheme = theme
-                                          if theme == .customMedia {
-                                              showPhotoPicker = true
-                                          }
-                                      }) {
-                                          Text(theme.rawValue)
-                                              .font(.system(size: 14, weight: selected ? .bold : .medium))
-                                              .foregroundColor(selected ? Color(red: 0.08, green: 0.44, blue: 0.95) : Color(red: 0.25, green: 0.30, blue: 0.38))
-                                              .frame(maxWidth: .infinity)
-                                              .padding(.vertical, 10)
-                                              .background(
-                                                  RoundedRectangle(cornerRadius: 11)
-                                                      .fill(selected ? Color.blue.opacity(0.08) : Color.white.opacity(0.88))
-                                              )
-                                              .overlay(
-                                                  RoundedRectangle(cornerRadius: 11)
-                                                      .stroke(selected ? Color(red: 0.08, green: 0.44, blue: 0.95) : Color.black.opacity(0.12), lineWidth: selected ? 1.8 : 1)
-                                              )
-                                      }
-                                  }
-                              }
-
-                              // 核心彩虹發光 HUD 卡片（同步輸出至懸浮 PiP 小窗）
-                              ZStack {
-                                  SampleBufferHostView(layer: pip.displayLayer) {
-                                      pip.setup(monitor: monitor)
-                                  }
-                                  .opacity(0.02)
-
-                                  if let img = pip.previewImage {
-                                      Image(uiImage: img)
-                                          .resizable()
-                                          .aspectRatio(960.0 / 460.0, contentMode: .fit)
-                                          .clipShape(RoundedRectangle(cornerRadius: 20))
-                                          .shadow(color: Color.cyan.opacity(0.22), radius: 12, y: 5)
-                                  }
-                              }
-                              .frame(maxWidth: .infinity)
-                              .aspectRatio(960.0 / 460.0, contentMode: .fit)
-
-                              // 底部數據來源與自訂端點資訊框
-                              VStack(alignment: .leading, spacing: 8) {
-                                  Text("數據來源：iOS Mach 核心硬體遙測（\(monitor.thermalLabel)）")
-                                      .font(.system(size: 13, weight: .semibold))
-                                      .foregroundColor(Color(red: 0.65, green: 0.35, blue: 0.08))
-
-                                  Text("連線節點：八線多路徑高速邊緣節點（可自訂下方網址）")
-                                      .font(.system(size: 13, weight: .medium))
-                                      .foregroundColor(Color(red: 0.32, green: 0.38, blue: 0.46))
-
-                                  TextField("選填：輸入自訂區域網路接收網址（留空則使用多路徑高速節點）", text: $speedEngine.customEndpoint)
-                                      .font(.system(size: 13))
-                                      .padding(.horizontal, 12)
-                                      .padding(.vertical, 10)
-                                      .background(Color.white)
-                                      .cornerRadius(9)
-                                      .overlay(
-                                          RoundedRectangle(cornerRadius: 9)
-                                              .stroke(Color.black.opacity(0.15), lineWidth: 1)
-                                      )
-                                      .autocapitalization(.none)
-                                      .disableAutocorrection(true)
-                              }
-                              .padding(14)
-                              .background(Color.white.opacity(0.88))
-                              .cornerRadius(16)
-                              .overlay(
-                                  RoundedRectangle(cornerRadius: 16)
-                                      .stroke(Color.black.opacity(0.08), lineWidth: 1)
-                              )
-                          }
-                          .padding(.horizontal, 14)
-                          .padding(.top, 10)
-                          .padding(.bottom, 24)
-                      }
-                  }
-                  .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhotoItem, matching: .images)
-                  .onChange(of: selectedPhotoItem) { newItem in
-                      Task {
-                          if let data = try? await newItem?.loadTransferable(type: Data.self),
-                             let uiImg = UIImage(data: data) {
-                              await MainActor.run {
-                                  customBgImage = uiImg
-                              }
-                          }
-                      }
-                  }
-                  .onAppear {
-                      monitor.start()
-                      pip.setup(monitor: monitor)
-                  }
-                  .onDisappear {
-                      monitor.stop()
-                  }
-              }
-
-              @ViewBuilder
-              private var backgroundLayer: some View {
-                  switch bgTheme {
-                  case .grayGradient:
-                      LinearGradient(
-                          colors: [
-                              Color(red: 0.96, green: 0.97, blue: 0.98),
-                              Color(red: 0.89, green: 0.91, blue: 0.94)
-                          ],
-                          startPoint: .top,
-                          endPoint: .bottom
-                      )
-                      .ignoresSafeArea()
-                  case .dynamicRain:
-                      DynamicRainView()
-                  case .customMedia:
-                      if let img = customBgImage {
-                          Image(uiImage: img)
-                              .resizable()
-                              .scaledToFill()
-                              .ignoresSafeArea()
-                      } else {
-                          LinearGradient(
-                              colors: [Color(red: 0.93, green: 0.95, blue: 0.98), Color(red: 0.85, green: 0.88, blue: 0.93)],
-                              startPoint: .top,
-                              endPoint: .bottom
-                          )
-                          .ignoresSafeArea()
-                      }
-                  }
+                  HudWebView()
               }
           }
+          EOF
+
+      - name: Write Embedded HUD Web App
+        run: |
+          mkdir -p Resources
+          cat << 'EOF' > Resources/hud.html
+          <!DOCTYPE html>
+          <html lang="zh-Hant">
+          <head>
+          <meta charset="UTF-8" />
+          <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+          <title>PerfHUD</title>
+          <style>
+            * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+            html, body {
+              margin: 0;
+              padding: 0;
+              width: 100%;
+              min-height: 100%;
+              font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang TC", sans-serif;
+              background: linear-gradient(180deg, #f5f7fa 0%, #e4e9f0 100%);
+              color: #1c2430;
+              overflow-x: hidden;
+            }
+            #bgCanvas, #bgImage, #bgVideo {
+              position: fixed;
+              inset: 0;
+              width: 100%;
+              height: 100%;
+              object-fit: cover;
+              z-index: 0;
+              pointer-events: none;
+              display: none;
+            }
+            .wrap {
+              position: relative;
+              z-index: 1;
+              max-width: 560px;
+              margin: 0 auto;
+              padding: calc(env(safe-area-inset-top, 14px) + 10px) 14px calc(env(safe-area-inset-bottom, 20px) + 20px);
+              display: flex;
+              flex-direction: column;
+              gap: 11px;
+            }
+            .hero-btn {
+              width: 100%;
+              border: none;
+              border-radius: 999px;
+              padding: 15px 18px;
+              font-size: 16px;
+              font-weight: 800;
+              color: #ffffff;
+              background: linear-gradient(90deg, #f42874 0%, #1478fa 100%);
+              box-shadow: 0 6px 18px rgba(20, 120, 250, 0.26);
+              cursor: pointer;
+              letter-spacing: 0.3px;
+            }
+            .hero-btn:active { transform: scale(0.985); }
+            .btn-row-4 {
+              display: grid;
+              grid-template-columns: repeat(4, 1fr);
+              gap: 7px;
+            }
+            .btn-row-3 {
+              display: grid;
+              grid-template-columns: repeat(3, 1fr);
+              gap: 7px;
+            }
+            .pill-btn {
+              background: rgba(255, 255, 255, 0.88);
+              border: 1.5px solid rgba(0, 0, 0, 0.12);
+              border-radius: 11px;
+              padding: 10px 4px;
+              font-size: 14px;
+              font-weight: 600;
+              color: #364152;
+              text-align: center;
+              cursor: pointer;
+              backdrop-filter: blur(10px);
+              -webkit-backdrop-filter: blur(10px);
+            }
+            .pill-btn.active {
+              border-color: #1472f5;
+              color: #1472f5;
+              background: rgba(20, 114, 245, 0.08);
+              font-weight: 700;
+            }
+            .hud-stage {
+              position: relative;
+              width: 100%;
+              border-radius: 22px;
+              overflow: hidden;
+              box-shadow: 0 10px 26px rgba(15, 35, 70, 0.14);
+            }
+            #hudCanvas {
+              display: block;
+              width: 100%;
+              height: auto;
+            }
+            #pipVideo {
+              position: fixed;
+              width: 2px;
+              height: 2px;
+              opacity: 0.01;
+              pointer-events: none;
+              bottom: 0;
+              right: 0;
+            }
+            .info-card {
+              background: rgba(255, 255, 255, 0.88);
+              border: 1px solid rgba(0, 0, 0, 0.08);
+              border-radius: 16px;
+              padding: 13px 14px;
+              display: flex;
+              flex-direction: column;
+              gap: 7px;
+              backdrop-filter: blur(12px);
+              -webkit-backdrop-filter: blur(12px);
+            }
+            .info-amber {
+              font-size: 13px;
+              font-weight: 700;
+              color: #a65814;
+            }
+            .info-gray {
+              font-size: 13px;
+              font-weight: 600;
+              color: #4b5563;
+            }
+            .url-input {
+              width: 100%;
+              border: 1px solid rgba(0, 0, 0, 0.16);
+              border-radius: 9px;
+              padding: 10px 12px;
+              font-size: 13px;
+              background: #ffffff;
+              color: #111827;
+              outline: none;
+            }
+            .url-input:focus { border-color: #1472f5; }
+          </style>
+          </head>
+          <body>
+            <canvas id="bgCanvas"></canvas>
+            <img id="bgImage" alt="" />
+            <video id="bgVideo" playsinline muted loop autoplay></video>
+            <input type="file" id="mediaPicker" accept="image/*,video/*" style="display:none" />
+
+            <div class="wrap">
+              <button class="hero-btn" id="heroBtn">點此啟動八線測速 + 彈出大字體畫中畫</button>
+
+              <div class="btn-row-4" id="modeRow">
+                <button class="pill-btn" data-mode="dual">雙向全開</button>
+                <button class="pill-btn" data-mode="upload">僅上傳</button>
+                <button class="pill-btn" data-mode="download">僅下載</button>
+                <button class="pill-btn active" data-mode="paused">暫停測速</button>
+              </div>
+
+              <div class="btn-row-3" id="bgRow">
+                <button class="pill-btn active" data-bg="gray">漸層灰背景</button>
+                <button class="pill-btn" data-bg="rain">動態雨景</button>
+                <button class="pill-btn" data-bg="media">載入照片/影片</button>
+              </div>
+
+              <div class="hud-stage">
+                <canvas id="hudCanvas" width="960" height="460"></canvas>
+              </div>
+
+              <div class="info-card">
+                <div class="info-amber" id="sourceLine">數據來源：iOS Mach 核心硬體直讀（節能與效能獨立採樣）</div>
+                <div class="info-gray">連線節點：八線多路徑高速邊緣節點（可自訂下方網址）</div>
+                <input class="url-input" id="customUrl" type="url" placeholder="選填：輸入自訂區域網路接收網址（留空則使用多路徑高速節點）" />
+              </div>
+            </div>
+
+            <video id="pipVideo" playsinline muted autoplay></video>
+
+          <script>
+            const state = {
+              ramPct: 0,
+              ramUsed: 0,
+              ramTotal: 6.0,
+              upMB: 0,
+              downMB: 0,
+              totalCpu: 0,
+              eCpu: 0,
+              pCpu: 0,
+              eCount: 4,
+              pCount: 2,
+              fps: 60,
+              thermalLevel: 0,
+              thermalName: "正常",
+              tempC: 34.5,
+              tempK: 307.65,
+              upHist: new Array(60).fill(0),
+              downHist: new Array(60).fill(0),
+              sumHist: new Array(60).fill(0),
+              cpuAllHist: new Array(60).fill(0),
+              cpuEHist: new Array(60).fill(0),
+              cpuPHist: new Array(60).fill(0),
+              mode: "paused",
+              phase: 0
+            };
+
+            function postNative(payload) {
+              if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.hudBridge) {
+                window.webkit.messageHandlers.hudBridge.postMessage(payload);
+              }
+            }
+
+            window.updateNativeTelemetry = function(d) {
+              state.ramPct = d.ramPct || 0;
+              state.ramUsed = d.ramUsed || 0;
+              state.ramTotal = d.ramTotal || 6.0;
+              state.upMB = d.upMB || 0;
+              state.downMB = d.downMB || 0;
+              state.totalCpu = d.totalCpu || 0;
+              state.eCpu = d.eCpu || 0;
+              state.pCpu = d.pCpu || 0;
+              state.eCount = d.eCount || 4;
+              state.pCount = d.pCount || 2;
+              state.fps = d.fps || 60;
+              state.thermalLevel = d.thermalLevel || 0;
+              state.thermalName = d.thermalName || "正常";
+              state.tempC = d.tempC || 34.5;
+              state.tempK = d.tempK || 307.65;
+
+              const sumMB = state.upMB + state.downMB;
+              state.upHist.push(state.upMB); state.upHist.shift();
+              state.downHist.push(state.downMB); state.downHist.shift();
+              state.sumHist.push(sumMB); state.sumHist.shift();
+
+              state.cpuAllHist.push(state.totalCpu); state.cpuAllHist.shift();
+              state.cpuEHist.push(state.eCpu); state.cpuEHist.shift();
+              state.cpuPHist.push(state.pCpu); state.cpuPHist.shift();
+
+              document.getElementById("sourceLine").textContent =
+                `數據來源：iOS Mach 核心硬體直讀（${state.thermalName} ${state.tempC.toFixed(1)}°C / ${state.tempK.toFixed(1)}K）`;
+            };
+
+            // 測速模式按鈕
+            const modeRow = document.getElementById("modeRow");
+            const customUrlInput = document.getElementById("customUrl");
+            function applyMode(newMode) {
+              state.mode = newMode;
+              modeRow.querySelectorAll(".pill-btn").forEach(b => {
+                b.classList.toggle("active", b.dataset.mode === newMode);
+              });
+              postNative({ action: "setMode", mode: newMode, url: customUrlInput.value.trim() });
+            }
+            modeRow.addEventListener("click", e => {
+              const btn = e.target.closest(".pill-btn");
+              if (btn) applyMode(btn.dataset.mode);
+            });
+
+            // 背景切換與動態雨景
+            const bgRow = document.getElementById("bgRow");
+            const bgCanvas = document.getElementById("bgCanvas");
+            const bgCtx = bgCanvas.getContext("2d");
+            const bgImage = document.getElementById("bgImage");
+            const bgVideo = document.getElementById("bgVideo");
+            const mediaPicker = document.getElementById("mediaPicker");
+            let rainActive = false;
+            const drops = Array.from({ length: 85 }, () => ({
+              x: Math.random(),
+              y: Math.random(),
+              len: 14 + Math.random() * 18,
+              spd: 0.012 + Math.random() * 0.015
+            }));
+
+            function resizeBg() {
+              bgCanvas.width = window.innerWidth * devicePixelRatio;
+              bgCanvas.height = window.innerHeight * devicePixelRatio;
+            }
+            window.addEventListener("resize", resizeBg);
+            resizeBg();
+
+            function rainLoop() {
+              if (!rainActive) return;
+              const w = bgCanvas.width, h = bgCanvas.height;
+              const g = bgCtx.createLinearGradient(0, 0, 0, h);
+              g.addColorStop(0, "#1d2736");
+              g.addColorStop(1, "#324359");
+              bgCtx.fillStyle = g;
+              bgCtx.fillRect(0, 0, w, h);
+              bgCtx.strokeStyle = "rgba(255,255,255,0.28)";
+              bgCtx.lineWidth = 2;
+              bgCtx.beginPath();
+              for (const d of drops) {
+                const px = d.x * w, py = d.y * h;
+                bgCtx.moveTo(px, py);
+                bgCtx.lineTo(px - 4, py + d.len * devicePixelRatio);
+                d.y += d.spd;
+                if (d.y > 1.05) { d.y = -0.05; d.x = Math.random(); }
+              }
+              bgCtx.stroke();
+              requestAnimationFrame(rainLoop);
+            }
+
+            bgRow.addEventListener("click", e => {
+              const btn = e.target.closest(".pill-btn");
+              if (!btn) return;
+              const bg = btn.dataset.bg;
+              bgRow.querySelectorAll(".pill-btn").forEach(b => b.classList.toggle("active", b === btn));
+              if (bg === "gray") {
+                rainActive = false;
+                bgCanvas.style.display = "none";
+                bgImage.style.display = "none";
+                bgVideo.style.display = "none";
+              } else if (bg === "rain") {
+                bgImage.style.display = "none";
+                bgVideo.style.display = "none";
+                bgCanvas.style.display = "block";
+                if (!rainActive) { rainActive = true; requestAnimationFrame(rainLoop); }
+              } else if (bg === "media") {
+                mediaPicker.click();
+              }
+            });
+
+            mediaPicker.addEventListener("change", e => {
+              const file = e.target.files && e.target.files[0];
+              if (!file) return;
+              const url = URL.createObjectURL(file);
+              rainActive = false;
+              bgCanvas.style.display = "none";
+              if (file.type.startsWith("video/")) {
+                bgImage.style.display = "none";
+                bgVideo.src = url;
+                bgVideo.style.display = "block";
+                bgVideo.play().catch(() => {});
+              } else {
+                bgVideo.style.display = "none";
+                bgImage.src = url;
+                bgImage.style.display = "block";
+              }
+            });
+
+            // 繪製彩虹 HUD 畫布（同時供應畫面顯示與 PiP 視訊串流）
+            const hudCanvas = document.getElementById("hudCanvas");
+            const ctx = hudCanvas.getContext("2d");
+
+            function roundRectPath(c, x, y, w, h, r) {
+              c.beginPath();
+              c.moveTo(x + r, y);
+              c.arcTo(x + w, y, x + w, y + h, r);
+              c.arcTo(x + w, y + h, x, y + h, r);
+              c.arcTo(x, y + h, x, y, r);
+              c.arcTo(x, y, x + w, y, r);
+              c.closePath();
+            }
+
+            function drawLine(c, rect, arr, maxVal, color, lw) {
+              if (arr.length < 2) return;
+              c.save();
+              c.strokeStyle = color;
+              c.lineWidth = lw;
+              c.lineJoin = "round";
+              c.lineCap = "round";
+              c.beginPath();
+              for (let i = 0; i < arr.length; i++) {
+                const v = Math.max(0, Math.min(maxVal, arr[i]));
+                const px = rect.x + (i / (arr.length - 1)) * rect.w;
+                const py = rect.y + rect.h - (v / maxVal) * rect.h;
+                if (i === 0) c.moveTo(px, py);
+                else c.lineTo(px, py);
+              }
+              c.stroke();
+              c.restore();
+            }
+
+            function renderHud() {
+              const W = hudCanvas.width, H = hudCanvas.height;
+              state.phase = (state.phase + 0.025) % (Math.PI * 2);
+
+              ctx.clearRect(0, 0, W, H);
+              // 流動彩虹發光外框
+              const cx = W / 2 + Math.cos(state.phase) * 140;
+              const cy = H / 2 + Math.sin(state.phase) * 90;
+              const grad = ctx.createLinearGradient(cx - 420, cy - 220, cx + 420, cy + 220);
+              grad.addColorStop(0.00, "#ff375f");
+              grad.addColorStop(0.18, "#ff9f0a");
+              grad.addColorStop(0.36, "#ffd60a");
+              grad.addColorStop(0.54, "#30d158");
+              grad.addColorStop(0.72, "#32ade6");
+              grad.addColorStop(0.88, "#5e5ce6");
+              grad.addColorStop(1.00, "#ff375f");
+
+              roundRectPath(ctx, 0, 0, W, H, 34);
+              ctx.fillStyle = grad;
+              ctx.fill();
+
+              // 內部霧白面板
+              const pad = 12;
+              const ix = pad, iy = pad, iw = W - pad * 2, ih = H - pad * 2;
+              roundRectPath(ctx, ix, iy, iw, ih, 24);
+              ctx.fillStyle = "rgba(247, 249, 252, 0.95)";
+              ctx.fill();
+
+              // 頂部四欄分隔線
+              const topY = iy + 14;
+              const topH = 128;
+              const colW = iw / 4;
+              ctx.strokeStyle = "rgba(0,0,0,0.08)";
+              ctx.lineWidth = 1.5;
+              ctx.beginPath();
+              for (let c = 1; c <= 3; c++) {
+                const lx = ix + colW * c;
+                ctx.moveTo(lx, topY + 6);
+                ctx.lineTo(lx, topY + topH - 6);
+              }
+              const midY = topY + topH + 10;
+              ctx.moveTo(ix + 16, midY);
+              ctx.lineTo(ix + iw - 16, midY);
+              ctx.stroke();
+
+              // 欄 1：RAM
+              const c1 = ix + 18;
+              ctx.fillStyle = "#e11d64";
+              ctx.font = "700 20px -apple-system, sans-serif";
+              ctx.fillText("RAM", c1, topY + 24);
+              ctx.fillStyle = "#18202c";
+              ctx.font = "800 44px -apple-system, sans-serif";
+              ctx.fillText(`${Math.round(state.ramPct)}%`, c1, topY + 74);
+              ctx.fillStyle = "#64748b";
+              ctx.font = "700 19px -apple-system, sans-serif";
+              ctx.fillText(`${state.ramUsed.toFixed(1)}/${state.ramTotal.toFixed(1)}G`, c1, topY + 112);
+
+              // 欄 2：ネットワーク
+              const c2 = ix + colW + 14;
+              ctx.fillStyle = "#2563eb";
+              ctx.font = "700 20px -apple-system, sans-serif";
+              ctx.fillText("ネットワーク", c2, topY + 24);
+              ctx.fillStyle = "#18202c";
+              ctx.font = "800 33px -apple-system, sans-serif";
+              ctx.fillText(`↑${state.upMB.toFixed(1)} ↓${state.downMB.toFixed(1)}`, c2, topY + 72);
+              ctx.fillStyle = "#ea580c";
+              ctx.font = "700 19px -apple-system, sans-serif";
+              ctx.fillText(`Σ ${(state.upMB + state.downMB).toFixed(1)} MB/s`, c2, topY + 112);
+
+              // 欄 3：CPU (實測值)
+              const c3 = ix + colW * 2 + 16;
+              ctx.fillStyle = "#ea580c";
+              ctx.font = "700 20px -apple-system, sans-serif";
+              ctx.fillText("CPU (實測值)", c3, topY + 24);
+              ctx.fillStyle = "#18202c";
+              ctx.font = "800 44px -apple-system, sans-serif";
+              ctx.fillText(`${Math.round(state.totalCpu)}%`, c3, topY + 74);
+              ctx.fillStyle = "#9a5b25";
+              ctx.font = "700 19px -apple-system, sans-serif";
+              ctx.fillText(`E:${Math.round(state.eCpu)}% P:${Math.round(state.pCpu)}%`, c3, topY + 112);
+
+              // 欄 4：fps + 溫度色點
+              const c4 = ix + colW * 3 + 18;
+              ctx.fillStyle = "#64748b";
+              ctx.font = "700 20px -apple-system, sans-serif";
+              ctx.fillText("fps", c4, topY + 24);
+              const dotColors = ["#22c55e", "#f59e0b", "#f97316", "#ef4444"];
+              ctx.fillStyle = dotColors[state.thermalLevel] || "#22c55e";
+              ctx.beginPath();
+              ctx.arc(c4 + 44, topY + 17, 6.5, 0, Math.PI * 2);
+              ctx.fill();
+
+              ctx.fillStyle = "#18202c";
+              ctx.font = "800 44px -apple-system, sans-serif";
+              ctx.fillText(`${Math.round(state.fps)}`, c4, topY + 74);
+              ctx.fillStyle = "#64748b";
+              ctx.font = "700 19px -apple-system, sans-serif";
+              ctx.fillText("1s採/0.5s繪", c4, topY + 112);
+
+              // 底部雙 60 秒即時折線圖
+              const chartY = midY + 12;
+              const chartH = ih - (chartY - iy) - 14;
+              const halfW = (iw - 44) / 2;
+              const leftRect = { x: ix + 16, y: chartY, w: halfW, h: chartH };
+              const rightRect = { x: ix + 16 + halfW + 12, y: chartY, w: halfW, h: chartH };
+
+              // 左卡片：60秒 ネットワーク
+              roundRectPath(ctx, leftRect.x, leftRect.y, leftRect.w, leftRect.h, 16);
+              ctx.fillStyle = "rgba(255,255,255,0.78)";
+              ctx.fill();
+              ctx.fillStyle = "#1e293b";
+              ctx.font = "700 19px -apple-system, sans-serif";
+              ctx.fillText("60秒 ネットワーク", leftRect.x + 14, leftRect.y + 26);
+
+              ctx.font = "700 16px -apple-system, sans-serif";
+              ctx.fillStyle = "#2563eb";
+              ctx.fillText("↑上傳", leftRect.x + 14, leftRect.y + 52);
+              ctx.fillStyle = "#16a34a";
+              ctx.fillText("↓下載", leftRect.x + 86, leftRect.y + 52);
+              ctx.fillStyle = "#ea580c";
+              ctx.fillText("Σ加總", leftRect.x + 158, leftRect.y + 52);
+
+              const lPlot = { x: leftRect.x + 14, y: leftRect.y + 66, w: leftRect.w - 28, h: leftRect.h - 78 };
+              ctx.strokeStyle = "rgba(0,0,0,0.06)";
+              ctx.lineWidth = 1.2;
+              ctx.beginPath();
+              for (let g = 0; g <= 2; g++) {
+                const gy = lPlot.y + (lPlot.h * g) / 2;
+                ctx.moveTo(lPlot.x, gy);
+                ctx.lineTo(lPlot.x + lPlot.w, gy);
+              }
+              ctx.stroke();
+
+              const maxNet = Math.max(5, ...state.sumHist) * 1.15;
+              drawLine(ctx, lPlot, state.downHist, maxNet, "#16a34a", 3.0);
+              drawLine(ctx, lPlot, state.upHist, maxNet, "#2563eb", 3.0);
+              drawLine(ctx, lPlot, state.sumHist, maxNet, "#f59e0b", 3.4);
+
+              // 右卡片：60秒 CPU (實測值)
+              roundRectPath(ctx, rightRect.x, rightRect.y, rightRect.w, rightRect.h, 16);
+              ctx.fillStyle = "rgba(255,255,255,0.78)";
+              ctx.fill();
+              ctx.fillStyle = "#1e293b";
+              ctx.font = "700 19px -apple-system, sans-serif";
+              ctx.fillText("60秒 CPU (實測值)", rightRect.x + 14, rightRect.y + 26);
+
+              ctx.fillStyle = "#64748b";
+              ctx.font = "600 15px -apple-system, sans-serif";
+              ctx.fillText("0~100%", rightRect.x + rightRect.w - 78, rightRect.y + 26);
+
+              ctx.font = "700 16px -apple-system, sans-serif";
+              ctx.fillStyle = "#ea580c";
+              ctx.fillText("●全部", rightRect.x + 14, rightRect.y + 52);
+              ctx.fillStyle = "#16a34a";
+              ctx.fillText(`●${state.eCount}節能`, rightRect.x + 86, rightRect.y + 52);
+              ctx.fillStyle = "#e11d48";
+              ctx.fillText(`●${state.pCount}效能`, rightRect.x + 166, rightRect.y + 52);
+
+              const rPlot = { x: rightRect.x + 14, y: rightRect.y + 66, w: rightRect.w - 28, h: rightRect.h - 78 };
+              ctx.strokeStyle = "rgba(0,0,0,0.06)";
+              ctx.lineWidth = 1.2;
+              ctx.beginPath();
+              for (let g = 0; g <= 2; g++) {
+                const gy = rPlot.y + (rPlot.h * g) / 2;
+                ctx.moveTo(rPlot.x, gy);
+                ctx.lineTo(rPlot.x + rPlot.w, gy);
+              }
+              ctx.stroke();
+
+              drawLine(ctx, rPlot, state.cpuEHist, 100, "#16a34a", 3.0);
+              drawLine(ctx, rPlot, state.cpuPHist, 100, "#e11d48", 3.0);
+              drawLine(ctx, rPlot, state.cpuAllHist, 100, "#f59e0b", 3.4);
+            }
+
+            renderHud();
+            setInterval(renderHud, 120);
+
+            // 綁定 Canvas Stream 到 PiP Video
+            const pipVideo = document.getElementById("pipVideo");
+            const heroBtn = document.getElementById("heroBtn");
+            let streamBound = false;
+
+            function ensureStream() {
+              if (!streamBound && hudCanvas.captureStream) {
+                pipVideo.srcObject = hudCanvas.captureStream(15);
+                streamBound = true;
+              }
+            }
+
+            pipVideo.addEventListener("enterpictureinpicture", () => {
+              heroBtn.textContent = "八線測速運行中 • 點擊收回大字體畫中畫";
+            });
+            pipVideo.addEventListener("leavepictureinpicture", () => {
+              heroBtn.textContent = "點此啟動八線測速 + 彈出大字體畫中畫";
+            });
+
+            heroBtn.addEventListener("click", async () => {
+              if (state.mode === "paused") {
+                applyMode("dual");
+              }
+              ensureStream();
+              try {
+                await pipVideo.play();
+                if (document.pictureInPictureElement) {
+                  await document.exitPictureInPicture();
+                } else if (pipVideo.requestPictureInPicture) {
+                  await pipVideo.requestPictureInPicture();
+                } else if (pipVideo.webkitSetPresentationMode) {
+                  pipVideo.webkitSetPresentationMode("picture-in-picture");
+                }
+              } catch (err) {
+                console.log("PiP trigger:", err);
+              }
+            });
+          </script>
+          </body>
+          </html>
           EOF
 
       - name: Generate App Icon
