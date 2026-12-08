@@ -33,7 +33,6 @@ jobs:
               platform: iOS
               sources:
                 - path: Sources
-                - path: Resources
                 - path: Assets.xcassets
               settings:
                 base:
@@ -70,7 +69,7 @@ jobs:
                     - UIInterfaceOrientationLandscapeRight
           EOF
 
-      - name: Write Native Swift Sources
+      - name: Write Swift Sources
         run: |
           mkdir -p Sources
 
@@ -102,52 +101,38 @@ jobs:
                   }
               }
 
-              private func appendUInt32LE(_ v: UInt32, to data: inout Data) {
-                  data.append(UInt8(v & 0xff))
-                  data.append(UInt8((v >> 8) & 0xff))
-                  data.append(UInt8((v >> 16) & 0xff))
-                  data.append(UInt8((v >> 24) & 0xff))
+              private func appendU32(_ v: UInt32, _ d: inout Data) {
+                  d.append(contentsOf: [UInt8(v & 0xff), UInt8((v >> 8) & 0xff), UInt8((v >> 16) & 0xff), UInt8((v >> 24) & 0xff)])
               }
 
-              private func appendUInt16LE(_ v: UInt16, to data: inout Data) {
-                  data.append(UInt8(v & 0xff))
-                  data.append(UInt8((v >> 8) & 0xff))
+              private func appendU16(_ v: UInt16, _ d: inout Data) {
+                  d.append(contentsOf: [UInt8(v & 0xff), UInt8((v >> 8) & 0xff)])
               }
 
               private func makeSilentWav(durationSec: Int, sampleRate: Int) -> Data {
-                  let numSamples = durationSec * sampleRate
-                  let dataSize = UInt32(numSamples * 2)
-                  let chunkSize = UInt32(36) + dataSize
-                  var data = Data()
-                  data.append(contentsOf: [0x52, 0x49, 0x46, 0x46])
-                  appendUInt32LE(chunkSize, to: &data)
-                  data.append(contentsOf: [0x57, 0x41, 0x56, 0x45])
-                  data.append(contentsOf: [0x66, 0x6d, 0x74, 0x20])
-                  appendUInt32LE(16, to: &data)
-                  appendUInt16LE(1, to: &data)
-                  appendUInt16LE(1, to: &data)
-                  appendUInt32LE(UInt32(sampleRate), to: &data)
-                  appendUInt32LE(UInt32(sampleRate * 2), to: &data)
-                  appendUInt16LE(2, to: &data)
-                  appendUInt16LE(16, to: &data)
-                  data.append(contentsOf: [0x64, 0x61, 0x74, 0x61])
-                  appendUInt32LE(dataSize, to: &data)
-                  data.append(Data(count: Int(dataSize)))
-                  return data
+                  let dataSize = UInt32(durationSec * sampleRate * 2)
+                  var d = Data([0x52, 0x49, 0x46, 0x46])
+                  appendU32(36 + dataSize, &d)
+                  d.append(contentsOf: [0x57, 0x41, 0x56, 0x45, 0x66, 0x6d, 0x74, 0x20])
+                  appendU32(16, &d)
+                  appendU16(1, &d)
+                  appendU16(1, &d)
+                  appendU32(UInt32(sampleRate), &d)
+                  appendU32(UInt32(sampleRate * 2), &d)
+                  appendU16(2, &d)
+                  appendU16(16, &d)
+                  d.append(contentsOf: [0x64, 0x61, 0x74, 0x61])
+                  appendU32(dataSize, &d)
+                  d.append(Data(count: Int(dataSize)))
+                  return d
               }
           }
 
           @main
           struct PerfHUDApp: App {
-              init() {
-                  SilentAudioKeeper.shared.start()
-              }
-
+              init() { SilentAudioKeeper.shared.start() }
               var body: some Scene {
-                  WindowGroup {
-                      ContentView()
-                          .ignoresSafeArea()
-                  }
+                  WindowGroup { ContentView().ignoresSafeArea() }
               }
           }
           EOF
@@ -160,7 +145,6 @@ jobs:
 
           final class SystemMonitor {
               var onTelemetryJSON: ((String) -> Void)?
-
               private var sampleTimer: Timer?
               private var displayLink: CADisplayLink?
               private var frameCounter: Int = 0
@@ -194,18 +178,8 @@ jobs:
                   sampleAndEmit()
               }
 
-              func stop() {
-                  sampleTimer?.invalidate()
-                  sampleTimer = nil
-                  displayLink?.invalidate()
-                  displayLink = nil
-              }
-
               @objc private func onFrame(_ link: CADisplayLink) {
-                  if lastFrameTimestamp == 0 {
-                      lastFrameTimestamp = link.timestamp
-                      return
-                  }
+                  if lastFrameTimestamp == 0 { lastFrameTimestamp = link.timestamp; return }
                   frameCounter += 1
                   let elapsed = link.timestamp - lastFrameTimestamp
                   if elapsed >= 0.5 {
@@ -233,41 +207,25 @@ jobs:
                   let upMB = (Double(rawUp) / dt) / 1_048_576.0
 
                   let state = ProcessInfo.processInfo.thermalState
-                  let thermalLevel: Int
+                  let level: Int
                   let tempC: Double
-                  let thermalName: String
+                  let name: String
                   switch state {
-                  case .nominal:
-                      thermalLevel = 0; tempC = 34.5; thermalName = "正常"
-                  case .fair:
-                      thermalLevel = 1; tempC = 40.2; thermalName = "微溫"
-                  case .serious:
-                      thermalLevel = 2; tempC = 45.8; thermalName = "降頻警戒"
-                  case .critical:
-                      thermalLevel = 3; tempC = 50.0; thermalName = "過熱保護"
-                  @unknown default:
-                      thermalLevel = 0; tempC = 35.0; thermalName = "正常"
+                  case .nominal: level = 0; tempC = 34.5; name = "正常"
+                  case .fair: level = 1; tempC = 40.2; name = "微溫"
+                  case .serious: level = 2; tempC = 45.8; name = "降頻警戒"
+                  case .critical: level = 3; tempC = 50.0; name = "過熱保護"
+                  @unknown default: level = 0; tempC = 35.0; name = "正常"
                   }
-                  let tempK = tempC + 273.15
 
                   let payload: [String: Any] = [
-                      "ramPct": mem.pct,
-                      "ramUsed": mem.usedGB,
-                      "ramTotal": mem.totalGB,
-                      "upMB": upMB,
-                      "downMB": downMB,
-                      "totalCpu": cpu.total,
-                      "eCpu": cpu.eCore,
-                      "pCpu": cpu.pCore,
-                      "eCount": cpu.eCount,
-                      "pCount": cpu.pCount,
-                      "fps": currentFps,
-                      "thermalLevel": thermalLevel,
-                      "thermalName": thermalName,
-                      "tempC": tempC,
-                      "tempK": tempK
+                      "ramPct": mem.pct, "ramUsed": mem.usedGB, "ramTotal": mem.totalGB,
+                      "upMB": upMB, "downMB": downMB,
+                      "totalCpu": cpu.total, "eCpu": cpu.eCore, "pCpu": cpu.pCore,
+                      "eCount": cpu.eCount, "pCount": cpu.pCount,
+                      "fps": currentFps, "thermalLevel": level, "thermalName": name,
+                      "tempC": tempC, "tempK": tempC + 273.15
                   ]
-
                   if let data = try? JSONSerialization.data(withJSONObject: payload),
                      let jsonStr = String(data: data, encoding: .utf8) {
                       onTelemetryJSON?(jsonStr)
@@ -278,48 +236,38 @@ jobs:
                   var numCPUsU: natural_t = 0
                   var cpuInfo: processor_info_array_t?
                   var numCpuInfo: mach_msg_type_number_t = 0
-                  let result = host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &numCPUsU, &cpuInfo, &numCpuInfo)
-                  guard result == KERN_SUCCESS, let info = cpuInfo else {
-                      return (0, 0, 0, 4, 2)
-                  }
+                  guard host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &numCPUsU, &cpuInfo, &numCpuInfo) == KERN_SUCCESS,
+                        let info = cpuInfo else { return (0, 0, 0, 4, 2) }
                   defer {
-                      let size = vm_size_t(Int(numCpuInfo) * MemoryLayout<integer_t>.stride)
-                      vm_deallocate(mach_task_self_, vm_address_t(bitPattern: info), size)
+                      vm_deallocate(mach_task_self_, vm_address_t(bitPattern: info), vm_size_t(Int(numCpuInfo) * MemoryLayout<integer_t>.stride))
                   }
-
                   let count = Int(numCPUsU)
-                  var currentTicks: [(user: UInt32, sys: UInt32, nice: UInt32, idle: UInt32)] = []
-                  var coreLoads: [Double] = []
-
+                  var ticks: [(user: UInt32, sys: UInt32, nice: UInt32, idle: UInt32)] = []
+                  var loads: [Double] = []
                   for i in 0..<count {
-                      let base = Int(CPU_STATE_MAX) * i
-                      let u = UInt32(bitPattern: info[base + Int(CPU_STATE_USER)])
-                      let s = UInt32(bitPattern: info[base + Int(CPU_STATE_SYSTEM)])
-                      let n = UInt32(bitPattern: info[base + Int(CPU_STATE_NICE)])
-                      let id = UInt32(bitPattern: info[base + Int(CPU_STATE_IDLE)])
-                      currentTicks.append((u, s, n, id))
-
+                      let b = Int(CPU_STATE_MAX) * i
+                      let u = UInt32(bitPattern: info[b + Int(CPU_STATE_USER)])
+                      let s = UInt32(bitPattern: info[b + Int(CPU_STATE_SYSTEM)])
+                      let n = UInt32(bitPattern: info[b + Int(CPU_STATE_NICE)])
+                      let id = UInt32(bitPattern: info[b + Int(CPU_STATE_IDLE)])
+                      ticks.append((u, s, n, id))
                       if i < prevCpuTicks.count {
                           let p = prevCpuTicks[i]
-                          let du = Double(u &- p.user)
-                          let ds = Double(s &- p.sys)
-                          let dn = Double(n &- p.nice)
-                          let did = Double(id &- p.idle)
-                          let tot = du + ds + dn + did
-                          coreLoads.append(tot > 0 ? ((du + ds + dn) / tot) * 100.0 : 0)
-                      } else {
-                          coreLoads.append(0)
-                      }
+                          let active = Double(u &- p.user) + Double(s &- p.sys) + Double(n &- p.nice)
+                          let tot = active + Double(id &- p.idle)
+                          loads.append(tot > 0 ? (active / tot) * 100.0 : 0)
+                      } else { loads.append(0) }
                   }
-                  prevCpuTicks = currentTicks
-
-                  guard !coreLoads.isEmpty else { return (0, 0, 0, 4, 2) }
+                  prevCpuTicks = ticks
+                  guard !loads.isEmpty else { return (0, 0, 0, 4, 2) }
                   let pCnt = count >= 6 ? 2 : max(1, count / 2)
                   let eCnt = max(1, count - pCnt)
-                  let eAvg = coreLoads.prefix(eCnt).reduce(0, +) / Double(eCnt)
-                  let pAvg = coreLoads.suffix(pCnt).reduce(0, +) / Double(pCnt)
-                  let tAvg = coreLoads.reduce(0, +) / Double(count)
-                  return (pAvg, eAvg, tAvg, eCnt, pCnt)
+                  return (
+                      loads.suffix(pCnt).reduce(0, +) / Double(pCnt),
+                      loads.prefix(eCnt).reduce(0, +) / Double(eCnt),
+                      loads.reduce(0, +) / Double(count),
+                      eCnt, pCnt
+                  )
               }
 
               private func readMemory() -> (pct: Double, usedGB: Double, totalGB: Double) {
@@ -332,25 +280,20 @@ jobs:
                       }
                   }
                   guard kr == KERN_SUCCESS else { return (0, 0, totalGB) }
-                  let pageSize = Double(vm_kernel_page_size)
-                  let usedGB = (Double(stats.active_count) + Double(stats.wire_count) + Double(stats.compressor_page_count)) * pageSize / 1_073_741_824.0
-                  let pct = min(100.0, (usedGB / max(1.0, totalGB)) * 100.0)
-                  return (pct, usedGB, totalGB)
+                  let usedGB = (Double(stats.active_count) + Double(stats.wire_count) + Double(stats.compressor_page_count)) * Double(vm_kernel_page_size) / 1_073_741_824.0
+                  return (min(100.0, (usedGB / max(1.0, totalGB)) * 100.0), usedGB, totalGB)
               }
 
               private func readNetworkBytes() -> (rx: UInt64, tx: UInt64) {
                   var ifaddr: UnsafeMutablePointer<ifaddrs>?
                   guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return (0, 0) }
                   defer { freeifaddrs(ifaddr) }
-
-                  var rx: UInt64 = 0
-                  var tx: UInt64 = 0
+                  var rx: UInt64 = 0, tx: UInt64 = 0
                   var ptr: UnsafeMutablePointer<ifaddrs>? = first
                   while let cur = ptr {
                       let name = String(cString: cur.pointee.ifa_name)
                       if (name.hasPrefix("en") || name.hasPrefix("pdp_ip")),
-                         let addr = cur.pointee.ifa_addr,
-                         addr.pointee.sa_family == UInt8(AF_LINK),
+                         let addr = cur.pointee.ifa_addr, addr.pointee.sa_family == UInt8(AF_LINK),
                          let data = cur.pointee.ifa_data {
                           let ifData = data.assumingMemoryBound(to: if_data.self).pointee
                           rx &+= UInt64(ifData.ifi_ibytes)
@@ -381,60 +324,42 @@ jobs:
               }
 
               func setMode(_ mode: String, customEndpoint: String) {
-                  stopWorkers()
+                  isRunning = false
+                  tasks.forEach { $0.cancel() }
+                  tasks.removeAll()
                   guard mode != "paused" else { return }
 
                   isRunning = true
-                  let trimmed = customEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-                  let customURL = URL(string: trimmed)
+                  let customURL = URL(string: customEndpoint.trimmingCharacters(in: .whitespacesAndNewlines))
                   let hasCustom = (customURL?.scheme?.hasPrefix("http") == true)
-
                   let dlURL = hasCustom ? customURL! : URL(string: "https://speed.cloudflare.com/__down?bytes=25000000")!
                   let ulURL = hasCustom ? customURL! : URL(string: "https://speed.cloudflare.com/__up")!
 
-                  switch mode {
-                  case "dual":
-                      for _ in 0..<4 { spawnDownload(url: dlURL) }
-                      for _ in 0..<4 { spawnUpload(url: ulURL) }
-                  case "download":
-                      for _ in 0..<8 { spawnDownload(url: dlURL) }
-                  case "upload":
-                      for _ in 0..<8 { spawnUpload(url: ulURL) }
-                  default:
-                      break
+                  if mode == "dual" {
+                      for _ in 0..<4 { spawnDownload(dlURL); spawnUpload(ulURL) }
+                  } else if mode == "download" {
+                      for _ in 0..<8 { spawnDownload(dlURL) }
+                  } else if mode == "upload" {
+                      for _ in 0..<8 { spawnUpload(ulURL) }
                   }
               }
 
-              private func stopWorkers() {
-                  isRunning = false
-                  for t in tasks { t.cancel() }
-                  tasks.removeAll()
-              }
-
-              private func spawnDownload(url: URL) {
+              private func spawnDownload(_ url: URL) {
                   guard isRunning else { return }
                   var req = URLRequest(url: url)
                   req.cachePolicy = .reloadIgnoringLocalCacheData
-                  let task = session.dataTask(with: req) { [weak self] _, _, _ in
-                      guard let self = self, self.isRunning else { return }
-                      self.spawnDownload(url: url)
-                  }
-                  tasks.append(task)
-                  task.resume()
+                  let t = session.dataTask(with: req) { [weak self] _, _, _ in self?.spawnDownload(url) }
+                  tasks.append(t); t.resume()
               }
 
-              private func spawnUpload(url: URL) {
+              private func spawnUpload(_ url: URL) {
                   guard isRunning else { return }
                   var req = URLRequest(url: url)
                   req.httpMethod = "POST"
                   req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
                   let payload = Data(repeating: 0x5A, count: 1_048_576)
-                  let task = session.uploadTask(with: req, from: payload) { [weak self] _, _, _ in
-                      guard let self = self, self.isRunning else { return }
-                      self.spawnUpload(url: url)
-                  }
-                  tasks.append(task)
-                  task.resume()
+                  let t = session.uploadTask(with: req, from: payload) { [weak self] _, _, _ in self?.spawnUpload(url) }
+                  tasks.append(t); t.resume()
               }
           }
           EOF
@@ -452,21 +377,17 @@ jobs:
                   super.init()
                   monitor.onTelemetryJSON = { [weak self] json in
                       DispatchQueue.main.async {
-                          self?.webView?.evaluateJavaScript("if(window.updateNativeTelemetry){window.updateNativeTelemetry(\(json));}", completionHandler: nil)
+                          self?.webView?.evaluateJavaScript("window.updateNativeTelemetry&&window.updateNativeTelemetry(\(json));", completionHandler: nil)
                       }
                   }
               }
 
               func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-                  guard message.name == "hudBridge",
-                        let dict = message.body as? [String: Any],
+                  guard message.name == "hudBridge", let dict = message.body as? [String: Any],
                         let action = dict["action"] as? String else { return }
-
                   SilentAudioKeeper.shared.start()
                   if action == "setMode" {
-                      let mode = dict["mode"] as? String ?? "paused"
-                      let url = dict["url"] as? String ?? ""
-                      speedEngine.setMode(mode, customEndpoint: url)
+                      speedEngine.setMode(dict["mode"] as? String ?? "paused", customEndpoint: dict["url"] as? String ?? "")
                   }
               }
 
@@ -476,112 +397,251 @@ jobs:
           }
 
           struct HudWebView: UIViewRepresentable {
-              func makeCoordinator() -> WebCoordinator {
-                  WebCoordinator()
-              }
+              func makeCoordinator() -> WebCoordinator { WebCoordinator() }
 
               func makeUIView(context: Context) -> WKWebView {
-                  let contentController = WKUserContentController()
-                  contentController.add(context.coordinator, name: "hudBridge")
+                  let ucc = WKUserContentController()
+                  ucc.add(context.coordinator, name: "hudBridge")
+                  let cfg = WKWebViewConfiguration()
+                  cfg.userContentController = ucc
+                  cfg.allowsInlineMediaPlayback = true
+                  cfg.allowsPictureInPictureMediaPlayback = true
+                  cfg.mediaTypesRequiringUserActionForPlayback = []
 
-                  let config = WKWebViewConfiguration()
-                  config.userContentController = contentController
-                  config.allowsInlineMediaPlayback = true
-                  config.allowsPictureInPictureMediaPlayback = true
-                  config.mediaTypesRequiringUserActionForPlayback = []
-
-                  let webView = WKWebView(frame: .zero, configuration: config)
-                  webView.navigationDelegate = context.coordinator
-                  webView.isOpaque = false
-                  webView.backgroundColor = .clear
-                  webView.scrollView.bounces = true
-                  context.coordinator.webView = webView
-
-                  if let htmlURL = Bundle.main.url(forResource: "hud", withExtension: "html") {
-                      webView.loadFileURL(htmlURL, allowingReadAccessTo: htmlURL.deletingLastPathComponent())
-                  }
-                  return webView
+                  let wv = WKWebView(frame: .zero, configuration: cfg)
+                  wv.navigationDelegate = context.coordinator
+                  wv.isOpaque = false
+                  wv.backgroundColor = .clear
+                  context.coordinator.webView = wv
+                  wv.loadHTMLString(Self.html, baseURL: URL(string: "https://localhost/"))
+                  return wv
               }
 
               func updateUIView(_ uiView: WKWebView, context: Context) {}
+
+              static let html = #"""
+          <!DOCTYPE html><html lang="zh-Hant"><head><meta charset="UTF-8"/>
+          <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"/>
+          <style>
+          *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+          html,body{margin:0;padding:0;width:100%;min-height:100%;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","PingFang TC",sans-serif;background:linear-gradient(180deg,#f5f7fa 0%,#e4e9f0 100%);color:#1c2430;overflow-x:hidden}
+          #bgCanvas,#bgImage,#bgVideo{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;z-index:0;pointer-events:none;display:none}
+          .wrap{position:relative;z-index:1;max-width:560px;margin:0 auto;padding:calc(env(safe-area-inset-top,14px) + 10px) 14px calc(env(safe-area-inset-bottom,20px) + 20px);display:flex;flex-direction:column;gap:11px}
+          .hero-btn{width:100%;border:none;border-radius:999px;padding:15px 18px;font-size:16px;font-weight:800;color:#fff;background:linear-gradient(90deg,#f42874 0%,#1478fa 100%);box-shadow:0 6px 18px rgba(20,120,250,.26)}
+          .hero-btn:active{transform:scale(.985)}
+          .row4{display:grid;grid-template-columns:repeat(4,1fr);gap:7px}
+          .row3{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}
+          .pill{background:rgba(255,255,255,.88);border:1.5px solid rgba(0,0,0,.12);border-radius:11px;padding:10px 4px;font-size:14px;font-weight:600;color:#364152;text-align:center;-webkit-backdrop-filter:blur(10px)}
+          .pill.active{border-color:#1472f5;color:#1472f5;background:rgba(20,114,245,.08);font-weight:700}
+          .stage{position:relative;width:100%;border-radius:22px;overflow:hidden;box-shadow:0 10px 26px rgba(15,35,70,.14)}
+          #hudCanvas{display:block;width:100%;height:auto}
+          #pipVideo{position:absolute;inset:0;width:100%;height:100%;opacity:.03;pointer-events:none;object-fit:fill}
+          .card{background:rgba(255,255,255,.88);border:1px solid rgba(0,0,0,.08);border-radius:16px;padding:13px 14px;display:flex;flex-direction:column;gap:7px;-webkit-backdrop-filter:blur(12px)}
+          .amber{font-size:13px;font-weight:700;color:#a65814}
+          .gray{font-size:13px;font-weight:600;color:#4b5563}
+          .inp{width:100%;border:1px solid rgba(0,0,0,.16);border-radius:9px;padding:10px 12px;font-size:13px;background:#fff;color:#111827;outline:none}
+          </style></head><body>
+          <canvas id="bgCanvas"></canvas><img id="bgImage" alt=""/><video id="bgVideo" playsinline webkit-playsinline muted loop autoplay></video>
+          <input type="file" id="picker" accept="image/*,video/*" style="display:none"/>
+          <div class="wrap">
+            <button class="hero-btn" id="heroBtn">點此啟動八線測速 + 彈出大字體畫中畫</button>
+            <div class="row4" id="modeRow">
+              <button class="pill" data-mode="dual">雙向全開</button>
+              <button class="pill" data-mode="upload">僅上傳</button>
+              <button class="pill" data-mode="download">僅下載</button>
+              <button class="pill active" data-mode="paused">暫停測速</button>
+            </div>
+            <div class="row3" id="bgRow">
+              <button class="pill active" data-bg="gray">漸層灰背景</button>
+              <button class="pill" data-bg="rain">動態雨景</button>
+              <button class="pill" data-bg="media">載入照片/影片</button>
+            </div>
+            <div class="stage">
+              <canvas id="hudCanvas" width="960" height="460"></canvas>
+              <video id="pipVideo" playsinline webkit-playsinline muted autoplay></video>
+            </div>
+            <div class="card">
+              <div class="amber" id="srcLine">數據來源：iOS Mach 核心硬體直讀（節能與效能獨立採樣）</div>
+              <div class="gray">連線節點：八線多路徑高速邊緣節點（可自訂下方網址）</div>
+              <input class="inp" id="customUrl" type="url" placeholder="選填：輸入自訂區域網路接收網址（留空則使用多路徑高速節點）"/>
+            </div>
+          </div>
+          <script>
+          const S={ramPct:0,ramUsed:0,ramTotal:6,upMB:0,downMB:0,totalCpu:0,eCpu:0,pCpu:0,eCount:4,pCount:2,fps:60,thermalLevel:0,thermalName:"正常",tempC:34.5,tempK:307.65,
+            upH:Array(60).fill(0),dnH:Array(60).fill(0),sumH:Array(60).fill(0),cAll:Array(60).fill(0),cE:Array(60).fill(0),cP:Array(60).fill(0),mode:"paused",phase:0};
+          const bridge=p=>window.webkit?.messageHandlers?.hudBridge?.postMessage(p);
+          window.updateNativeTelemetry=d=>{
+            Object.assign(S,d);
+            const sum=S.upMB+S.downMB;
+            S.upH.push(S.upMB);S.upH.shift();S.dnH.push(S.downMB);S.dnH.shift();S.sumH.push(sum);S.sumH.shift();
+            S.cAll.push(S.totalCpu);S.cAll.shift();S.cE.push(S.eCpu);S.cE.shift();S.cP.push(S.pCpu);S.cP.shift();
+            document.getElementById("srcLine").textContent=`數據來源：iOS Mach 核心硬體直讀（${S.thermalName} ${S.tempC.toFixed(1)}°C / ${S.tempK.toFixed(1)}K）`;
+          };
+          const modeRow=document.getElementById("modeRow"),urlInp=document.getElementById("customUrl");
+          function setMode(m){S.mode=m;modeRow.querySelectorAll(".pill").forEach(b=>b.classList.toggle("active",b.dataset.mode===m));bridge({action:"setMode",mode:m,url:urlInp.value.trim()})}
+          modeRow.onclick=e=>{const b=e.target.closest(".pill");if(b)setMode(b.dataset.mode)};
+
+          const bgRow=document.getElementById("bgRow"),bgC=document.getElementById("bgCanvas"),bgCtx=bgC.getContext("2d"),bgImg=document.getElementById("bgImage"),bgVid=document.getElementById("bgVideo"),picker=document.getElementById("picker");
+          let rain=false;const drops=Array.from({length:80},()=>({x:Math.random(),y:Math.random(),l:14+Math.random()*18,s:.012+Math.random()*.015}));
+          const resizeBg=()=>{bgC.width=innerWidth*devicePixelRatio;bgC.height=innerHeight*devicePixelRatio};addEventListener("resize",resizeBg);resizeBg();
+          function rainLoop(){if(!rain)return;const w=bgC.width,h=bgC.height,g=bgCtx.createLinearGradient(0,0,0,h);g.addColorStop(0,"#1d2736");g.addColorStop(1,"#324359");bgCtx.fillStyle=g;bgCtx.fillRect(0,0,w,h);
+            bgCtx.strokeStyle="rgba(255,255,255,.28)";bgCtx.lineWidth=2;bgCtx.beginPath();
+            for(const d of drops){const x=d.x*w,y=d.y*h;bgCtx.moveTo(x,y);bgCtx.lineTo(x-4,y+d.l*devicePixelRatio);d.y+=d.s;if(d.y>1.05){d.y=-.05;d.x=Math.random()}}
+            bgCtx.stroke();requestAnimationFrame(rainLoop)}
+          bgRow.onclick=e=>{const b=e.target.closest(".pill");if(!b)return;bgRow.querySelectorAll(".pill").forEach(x=>x.classList.toggle("active",x===b));const t=b.dataset.bg;
+            if(t==="gray"){rain=false;bgC.style.display=bgImg.style.display=bgVid.style.display="none"}
+            else if(t==="rain"){bgImg.style.display=bgVid.style.display="none";bgC.style.display="block";if(!rain){rain=true;requestAnimationFrame(rainLoop)}}
+            else picker.click()};
+          picker.onchange=e=>{const f=e.target.files?.[0];if(!f)return;const u=URL.createObjectURL(f);rain=false;bgC.style.display="none";
+            if(f.type.startsWith("video/")){bgImg.style.display="none";bgVid.src=u;bgVid.style.display="block";bgVid.play().catch(()=>{})}
+            else{bgVid.style.display="none";bgImg.src=u;bgImg.style.display="block"}};
+
+          const cv=document.getElementById("hudCanvas"),ctx=cv.getContext("2d");
+          function rr(c,x,y,w,h,r){c.beginPath();c.moveTo(x+r,y);c.arcTo(x+w,y,x+w,y+h,r);c.arcTo(x+w,y+h,x,y+h,r);c.arcTo(x,y+h,x,y,r);c.arcTo(x,y,x+w,y,r);c.closePath()}
+          function line(c,r,a,mx,col,lw){if(a.length<2)return;c.save();c.strokeStyle=col;c.lineWidth=lw;c.lineJoin=c.lineCap="round";c.beginPath();
+            for(let i=0;i<a.length;i++){const v=Math.max(0,Math.min(mx,a[i])),px=r.x+(i/(a.length-1))*r.w,py=r.y+r.h-(v/mx)*r.h;i?c.lineTo(px,py):c.moveTo(px,py)}c.stroke();c.restore()}
+          function draw(){
+            const W=cv.width,H=cv.height;S.phase=(S.phase+.025)%(Math.PI*2);ctx.clearRect(0,0,W,H);
+            const cx=W/2+Math.cos(S.phase)*140,cy=H/2+Math.sin(S.phase)*90,g=ctx.createLinearGradient(cx-420,cy-220,cx+420,cy+220);
+            [["0","#ff375f"],[".18","#ff9f0a"],[".36","#ffd60a"],[".54","#30d158"],[".72","#32ade6"],[".88","#5e5ce6"],["1","#ff375f"]].forEach(s=>g.addColorStop(+s[0],s[1]));
+            rr(ctx,0,0,W,H,34);ctx.fillStyle=g;ctx.fill();
+            const p=12,ix=p,iy=p,iw=W-p*2,ih=H-p*2;rr(ctx,ix,iy,iw,ih,24);ctx.fillStyle="rgba(247,249,252,.95)";ctx.fill();
+            const topY=iy+14,topH=128,colW=iw/4,midY=topY+topH+10;
+            ctx.strokeStyle="rgba(0,0,0,.08)";ctx.lineWidth=1.5;ctx.beginPath();
+            for(let c=1;c<=3;c++){const x=ix+colW*c;ctx.moveTo(x,topY+6);ctx.lineTo(x,topY+topH-6)}
+            ctx.moveTo(ix+16,midY);ctx.lineTo(ix+iw-16,midY);ctx.stroke();
+
+            const c1=ix+18;ctx.fillStyle="#e11d64";ctx.font="700 20px -apple-system,sans-serif";ctx.fillText("RAM",c1,topY+24);
+            ctx.fillStyle="#18202c";ctx.font="800 44px -apple-system,sans-serif";ctx.fillText(`${Math.round(S.ramPct)}%`,c1,topY+74);
+            ctx.fillStyle="#64748b";ctx.font="700 19px -apple-system,sans-serif";ctx.fillText(`${S.ramUsed.toFixed(1)}/${S.ramTotal.toFixed(1)}G`,c1,topY+112);
+
+            const c2=ix+colW+14;ctx.fillStyle="#2563eb";ctx.font="700 20px -apple-system,sans-serif";ctx.fillText("ネットワーク",c2,topY+24);
+            ctx.fillStyle="#18202c";ctx.font="800 33px -apple-system,sans-serif";ctx.fillText(`↑${S.upMB.toFixed(1)} ↓${S.downMB.toFixed(1)}`,c2,topY+72);
+            ctx.fillStyle="#ea580c";ctx.font="700 19px -apple-system,sans-serif";ctx.fillText(`Σ ${(S.upMB+S.downMB).toFixed(1)} MB/s`,c2,topY+112);
+
+            const c3=ix+colW*2+16;ctx.fillStyle="#ea580c";ctx.font="700 20px -apple-system,sans-serif";ctx.fillText("CPU (實測值)",c3,topY+24);
+            ctx.fillStyle="#18202c";ctx.font="800 44px -apple-system,sans-serif";ctx.fillText(`${Math.round(S.totalCpu)}%`,c3,topY+74);
+            ctx.fillStyle="#9a5b25";ctx.font="700 19px -apple-system,sans-serif";ctx.fillText(`E:${Math.round(S.eCpu)}% P:${Math.round(S.pCpu)}%`,c3,topY+112);
+
+            const c4=ix+colW*3+18;ctx.fillStyle="#64748b";ctx.font="700 20px -apple-system,sans-serif";ctx.fillText("fps",c4,topY+24);
+            ctx.fillStyle=["#22c55e","#f59e0b","#f97316","#ef4444"][S.thermalLevel]||"#22c55e";ctx.beginPath();ctx.arc(c4+44,topY+17,6.5,0,Math.PI*2);ctx.fill();
+            ctx.fillStyle="#18202c";ctx.font="800 44px -apple-system,sans-serif";ctx.fillText(`${Math.round(S.fps)}`,c4,topY+74);
+            ctx.fillStyle="#64748b";ctx.font="700 19px -apple-system,sans-serif";ctx.fillText("1s採/0.5s繪",c4,topY+112);
+
+            const cy2=midY+12,ch=ih-(cy2-iy)-14,hw=(iw-44)/2,L={x:ix+16,y:cy2,w:hw,h:ch},R={x:ix+16+hw+12,y:cy2,w:hw,h:ch};
+            rr(ctx,L.x,L.y,L.w,L.h,16);ctx.fillStyle="rgba(255,255,255,.78)";ctx.fill();
+            ctx.fillStyle="#1e293b";ctx.font="700 19px -apple-system,sans-serif";ctx.fillText("60秒 ネットワーク",L.x+14,L.y+26);
+            ctx.font="700 16px -apple-system,sans-serif";
+            ctx.fillStyle="#2563eb";ctx.fillText("↑上傳",L.x+14,L.y+52);ctx.fillStyle="#16a34a";ctx.fillText("↓下載",L.x+86,L.y+52);ctx.fillStyle="#ea580c";ctx.fillText("Σ加總",L.x+158,L.y+52);
+            const lp={x:L.x+14,y:L.y+66,w:L.w-28,h:L.h-78};
+            const mxN=Math.max(5,...S.sumH)*1.15;
+            line(ctx,lp,S.dnH,mxN,"#16a34a",3);line(ctx,lp,S.upH,mxN,"#2563eb",3);line(ctx,lp,S.sumH,mxN,"#f59e0b",3.4);
+
+            rr(ctx,R.x,R.y,R.w,R.h,16);ctx.fillStyle="rgba(255,255,255,.78)";ctx.fill();
+            ctx.fillStyle="#1e293b";ctx.font="700 19px -apple-system,sans-serif";ctx.fillText("60秒 CPU (實測值)",R.x+14,R.y+26);
+            ctx.fillStyle="#64748b";ctx.font="600 15px -apple-system,sans-serif";ctx.fillText("0~100%",R.x+R.w-78,R.y+26);
+            ctx.font="700 16px -apple-system,sans-serif";
+            ctx.fillStyle="#ea580c";ctx.fillText("●全部",R.x+14,R.y+52);ctx.fillStyle="#16a34a";ctx.fillText(`●${S.eCount}節能`,R.x+86,R.y+52);ctx.fillStyle="#e11d48";ctx.fillText(`●${S.pCount}效能`,R.x+166,R.y+52);
+            const rp={x:R.x+14,y:R.y+66,w:R.w-28,h:R.h-78};
+            line(ctx,rp,S.cE,100,"#16a34a",3);line(ctx,rp,S.cP,100,"#e11d48",3);line(ctx,rp,S.cAll,100,"#f59e0b",3.4);
+          }
+          draw();setInterval(draw,120);
+
+          const vid=document.getElementById("pipVideo"),hero=document.getElementById("heroBtn");let bound=false;
+          const bind=()=>{if(!bound&&cv.captureStream){vid.srcObject=cv.captureStream(15);bound=true}};bind();
+          const sync=a=>hero.textContent=a?"八線測速運行中 • 點擊收回大字體畫中畫":"點此啟動八線測速 + 彈出大字體畫中畫";
+          vid.addEventListener("enterpictureinpicture",()=>sync(true));
+          vid.addEventListener("leavepictureinpicture",()=>sync(false));
+          vid.addEventListener("webkitpresentationmodechanged",()=>sync(vid.webkitPresentationMode==="picture-in-picture"));
+          hero.onclick=async()=>{
+            if(S.mode==="paused")setMode("dual");
+            bind();try{await vid.play()}catch(_){}
+            try{
+              if(document.pictureInPictureElement)await document.exitPictureInPicture();
+              else if(vid.webkitPresentationMode==="picture-in-picture")vid.webkitSetPresentationMode("inline");
+              else if(vid.requestPictureInPicture)await vid.requestPictureInPicture();
+              else if(vid.webkitSetPresentationMode)vid.webkitSetPresentationMode("picture-in-picture");
+            }catch(_){if(vid.webkitSetPresentationMode)try{vid.webkitSetPresentationMode("picture-in-picture")}catch(_){}}
+          };
+          </script></body></html>
+          """#
           }
 
           struct ContentView: View {
-              var body: some View {
-                  HudWebView()
-              }
+              var body: some View { HudWebView() }
           }
           EOF
 
-      - name: Write Embedded HUD Web App
+      - name: Generate App Icon
         run: |
-          mkdir -p Resources
-          cat << 'EOF' > Resources/hud.html
-          <!DOCTYPE html>
-          <html lang="zh-Hant">
-          <head>
-          <meta charset="UTF-8" />
-          <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-          <title>PerfHUD</title>
-          <style>
-            * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-            html, body {
-              margin: 0;
-              padding: 0;
-              width: 100%;
-              min-height: 100%;
-              font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang TC", sans-serif;
-              background: linear-gradient(180deg, #f5f7fa 0%, #e4e9f0 100%);
-              color: #1c2430;
-              overflow-x: hidden;
-            }
-            #bgCanvas, #bgImage, #bgVideo {
-              position: fixed;
-              inset: 0;
-              width: 100%;
-              height: 100%;
-              object-fit: cover;
-              z-index: 0;
-              pointer-events: none;
-              display: none;
-            }
-            .wrap {
-              position: relative;
-              z-index: 1;
-              max-width: 560px;
-              margin: 0 auto;
-              padding: calc(env(safe-area-inset-top, 14px) + 10px) 14px calc(env(safe-area-inset-bottom, 20px) + 20px);
-              display: flex;
-              flex-direction: column;
-              gap: 11px;
-            }
-            .hero-btn {
-              width: 100%;
-              border: none;
-              border-radius: 999px;
-              padding: 15px 18px;
-              font-size: 16px;
-              font-weight: 800;
-              color: #ffffff;
-              background: linear-gradient(90deg, #f42874 0%, #1478fa 100%);
-              box-shadow: 0 6px 18px rgba(20, 120, 250, 0.26);
-              cursor: pointer;
-              letter-spacing: 0.3px;
-            }
-            .hero-btn:active { transform: scale(0.985); }
-            .btn-row-4 {
-              display: grid;
-              grid-template-columns: repeat(4, 1fr);
-              gap: 7px;
-            }
-            .btn-row-3 {
-              display: grid;
-              grid-template-columns: repeat(3, 1fr);
-              gap: 7px;
-            }
-            .pill-btn {
-              background: rgba(255, 255, 255, 0.88);
-              border: 1.5px solid rgba(0, 0, 0, 0.12);
-              border-radius: 11px;
-              padding: 10px 4px;
-              font-
+          mkdir -p Assets.xcassets/AppIcon.appiconset
+          cat << 'EOF' > Assets.xcassets/AppIcon.appiconset/Contents.json
+          {
+            "images" : [
+              { "filename" : "icon_120.png", "idiom" : "iphone", "scale" : "2x", "size" : "60x60" },
+              { "filename" : "icon_180.png", "idiom" : "iphone", "scale" : "3x", "size" : "60x60" },
+              { "filename" : "icon_1024.png", "idiom" : "ios-marketing", "scale" : "1x", "size" : "1024x1024" }
+            ],
+            "info" : { "author" : "xcode", "version" : 1 }
+          }
+          EOF
+          python3 -c '
+          import struct, zlib, math
+          def make_png(size):
+              w = h = size
+              cx = cy = (size - 1) / 2.0
+              r_outer, r_in, r_out, r_core = size * 0.44, size * 0.34, size * 0.40, size * 0.14
+              rows = []
+              for y in range(h):
+                  row = bytearray([0])
+                  for x in range(w):
+                      dx, dy = x - cx, y - cy
+                      dist, ang = math.hypot(dx, dy), math.atan2(dy, dx)
+                      t = (ang + math.pi) / (2 * math.pi)
+                      r, g, b = int(20 + 25 * (y / h)), int(42 + 65 * (y / h)), int(78 + 115 * (y / h))
+                      if r_in <= dist <= r_out:
+                          hue = (t * 6.0) % 6.0
+                          xc = int(255 * (1 - abs(hue % 2 - 1)))
+                          r, g, b = [(255,xc,70),(xc,255,90),(60,255,210),(70,175,255),(155,95,255),(255,85,195)][int(hue)]
+                      elif r_out < dist <= r_outer: r, g, b = 235, 246, 255
+                      elif dist <= r_core or (r_core < dist < r_in * 0.92 and abs(ang + 0.65) < 0.09): r, g, b = 255, 255, 255
+                      row.extend((r, g, b, 255))
+                  rows.append(bytes(row))
+              def chunk(tag, data):
+                  return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+              return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"".join(rows), 9)) + chunk(b"IEND", b"")
+          for s in (120, 180, 1024):
+              open(f"Assets.xcassets/AppIcon.appiconset/icon_{s}.png", "wb").write(make_png(s))
+          '
+
+      - name: Generate Xcode Project
+        run: xcodegen generate
+
+      - name: Build Unsigned App
+        run: |
+          set -o pipefail
+          if ! xcodebuild \
+            -project PerfHUD.xcodeproj \
+            -scheme PerfHUD \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ENTITLEMENTS_REQUIRED=NO > xcodebuild.log 2>&1; then
+            grep -E "error:|fatal error:" xcodebuild.log || tail -n 50 xcodebuild.log
+            exit 1
+          fi
+
+      - name: Package Unsigned IPA
+        run: |
+          mkdir -p Payload
+          cp -r build/Build/Products/Release-iphoneos/PerfHUD.app Payload/
+          zip -qry PerfHUD.ipa Payload
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Unsigned-PerfHUD-IPA
+          path: PerfHUD.ipa
