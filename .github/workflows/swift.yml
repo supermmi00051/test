@@ -15,146 +15,757 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
-      - name: Unpack Project Sources
+      - name: Write Project Spec
         run: |
-          cat << 'EOF' > payload.b64
-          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
+          cat << 'EOF' > project.yml
+          name: PerfHUD
+          options:
+            bundleIdPrefix: com.local.perfhud
+            deploymentTarget:
+              iOS: "16.0"
+            createIntermediateGroups: true
+
+          targets:
+            PerfHUD:
+              type: application
+              platform: iOS
+              sources:
+                - path: Sources
+                - path: Assets.xcassets
+              settings:
+                base:
+                  PRODUCT_BUNDLE_IDENTIFIER: com.local.perfhud.app
+                  MARKETING_VERSION: "1.0"
+                  CURRENT_PROJECT_VERSION: "1"
+                  SWIFT_VERSION: "5.0"
+                  TARGETED_DEVICE_FAMILY: "1,2"
+                  ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+                  CODE_SIGNING_ALLOWED: NO
+                  CODE_SIGNING_REQUIRED: NO
+              info:
+                path: Info.plist
+                properties:
+                  CFBundleName: PerfHUD
+                  CFBundleDisplayName: "---"
+                  CFBundleIdentifier: $(PRODUCT_BUNDLE_IDENTIFIER)
+                  CFBundleShortVersionString: "1.0"
+                  CFBundleVersion: "1"
+                  CFBundleExecutable: $(EXECUTABLE_NAME)
+                  CFBundlePackageType: APPL
+                  LSRequiresIPhoneOS: true
+                  UILaunchScreen: {}
+                  UIBackgroundModes:
+                    - audio
+                  UIApplicationSceneManifest:
+                    UIApplicationSupportsMultipleScenes: false
+                  UISupportedInterfaceOrientations:
+                    - UIInterfaceOrientationPortrait
+                    - UIInterfaceOrientationLandscapeLeft
+                    - UIInterfaceOrientationLandscapeRight
+          EOF
+
+      - name: Write Swift Sources
+        run: |
+          mkdir -p Sources
+
+          cat << 'EOF' > Sources/PerfHUDApp.swift
+          import SwiftUI
+          import AVFoundation
+
+          @main
+          struct PerfHUDApp: App {
+              init() {
+                  let session = AVAudioSession.sharedInstance()
+                  try? session.setCategory(.playback, mode: .moviePlayback, options: [.mixWithOthers])
+                  try? session.setActive(true)
+              }
+
+              var body: some Scene {
+                  WindowGroup {
+                      ContentView()
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > Sources/SystemMonitor.swift
+          import Foundation
+          import Darwin
+          import QuartzCore
+          import UIKit
+
+          final class SystemMonitor: ObservableObject {
+              @Published var pCoreUsage: Double = 0
+              @Published var eCoreUsage: Double = 0
+              @Published var totalCpuUsage: Double = 0
+              @Published var ramUsedGB: Double = 0
+              @Published var ramTotalGB: Double = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824.0
+              @Published var fps: Double = 60
+              @Published var thermalState: ProcessInfo.ThermalState = .nominal
+              @Published var downBytesPerSec: Double = 0
+              @Published var upBytesPerSec: Double = 0
+              @Published var downHistory: [Double] = Array(repeating: 0, count: 60)
+              @Published var upHistory: [Double] = Array(repeating: 0, count: 60)
+
+              private var timer: Timer?
+              private var displayLink: CADisplayLink?
+              private var frameCounter: Int = 0
+              private var lastFrameTimestamp: CFTimeInterval = 0
+
+              private var prevCpuTicks: [(user: UInt32, sys: UInt32, nice: UInt32, idle: UInt32)] = []
+              private var prevRxBytes: UInt64 = 0
+              private var prevTxBytes: UInt64 = 0
+              private var lastSampleTime: TimeInterval = Date().timeIntervalSince1970
+
+              var estimatedCelsius: Double {
+                  switch thermalState {
+                  case .nominal: return 34.5
+                  case .fair: return 40.2
+                  case .serious: return 45.8
+                  case .critical: return 50.0
+                  @unknown default: return 35.0
+                  }
+              }
+
+              var estimatedKelvin: Double {
+                  estimatedCelsius + 273.15
+              }
+
+              var thermalText: String {
+                  switch thermalState {
+                  case .nominal: return "正常 (Nominal)"
+                  case .fair: return "微溫 (Fair)"
+                  case .serious: return "降頻警戒 (Serious)"
+                  case .critical: return "過熱保護 (Critical)"
+                  @unknown default: return "未知"
+                  }
+              }
+
+              func start() {
+                  let net = readNetworkBytes()
+                  prevRxBytes = net.rx
+                  prevTxBytes = net.tx
+                  lastSampleTime = Date().timeIntervalSince1970
+                  _ = readCPU()
+
+                  displayLink = CADisplayLink(target: self, selector: #selector(onFrame(_:)))
+                  displayLink?.add(to: .main, forMode: .common)
+
+                  timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+                      self?.sample()
+                  }
+              }
+
+              func stop() {
+                  timer?.invalidate()
+                  timer = nil
+                  displayLink?.invalidate()
+                  displayLink = nil
+              }
+
+              @objc private func onFrame(_ link: CADisplayLink) {
+                  if lastFrameTimestamp == 0 {
+                      lastFrameTimestamp = link.timestamp
+                      return
+                  }
+                  frameCounter += 1
+                  let elapsed = link.timestamp - lastFrameTimestamp
+                  if elapsed >= 0.5 {
+                      fps = min(120.0, Double(frameCounter) / elapsed)
+                      frameCounter = 0
+                      lastFrameTimestamp = link.timestamp
+                  }
+              }
+
+              private func sample() {
+                  let now = Date().timeIntervalSince1970
+                  let dt = max(0.1, now - lastSampleTime)
+                  lastSampleTime = now
+
+                  let cpu = readCPU()
+                  pCoreUsage = cpu.pCore
+                  eCoreUsage = cpu.eCore
+                  totalCpuUsage = cpu.total
+
+                  ramUsedGB = readMemoryUsedGB()
+                  thermalState = ProcessInfo.processInfo.thermalState
+
+                  let net = readNetworkBytes()
+                  let dRx = net.rx >= prevRxBytes ? Double(net.rx - prevRxBytes) / dt : 0
+                  let dTx = net.tx >= prevTxBytes ? Double(net.tx - prevTxBytes) / dt : 0
+                  prevRxBytes = net.rx
+                  prevTxBytes = net.tx
+
+                  downBytesPerSec = dRx
+                  upBytesPerSec = dTx
+                  downHistory.append(dRx)
+                  if downHistory.count > 60 { downHistory.removeFirst() }
+                  upHistory.append(dTx)
+                  if upHistory.count > 60 { upHistory.removeFirst() }
+              }
+
+              private func readCPU() -> (pCore: Double, eCore: Double, total: Double) {
+                  var numCPUsU: natural_t = 0
+                  var cpuInfo: processor_info_array_t?
+                  var numCpuInfo: mach_msg_type_number_t = 0
+                  let result = host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &numCPUsU, &cpuInfo, &numCpuInfo)
+                  guard result == KERN_SUCCESS, let info = cpuInfo else {
+                      return (0, 0, 0)
+                  }
+                  defer {
+                      let size = vm_size_t(Int(numCpuInfo) * MemoryLayout<integer_t>.stride)
+                      vm_deallocate(mach_task_self_, vm_address_t(bitPattern: info), size)
+                  }
+
+                  let count = Int(numCPUsU)
+                  var currentTicks: [(user: UInt32, sys: UInt32, nice: UInt32, idle: UInt32)] = []
+                  var coreLoads: [Double] = []
+
+                  for i in 0..<count {
+                      let base = Int(CPU_STATE_MAX) * i
+                      let u = UInt32(bitPattern: info[base + Int(CPU_STATE_USER)])
+                      let s = UInt32(bitPattern: info[base + Int(CPU_STATE_SYSTEM)])
+                      let n = UInt32(bitPattern: info[base + Int(CPU_STATE_NICE)])
+                      let id = UInt32(bitPattern: info[base + Int(CPU_STATE_IDLE)])
+                      currentTicks.append((u, s, n, id))
+
+                      if i < prevCpuTicks.count {
+                          let p = prevCpuTicks[i]
+                          let du = Double(u &- p.user)
+                          let ds = Double(s &- p.sys)
+                          let dn = Double(n &- p.nice)
+                          let did = Double(id &- p.idle)
+                          let tot = du + ds + dn + did
+                          coreLoads.append(tot > 0 ? ((du + ds + dn) / tot) * 100.0 : 0)
+                      } else {
+                          coreLoads.append(0)
+                      }
+                  }
+                  prevCpuTicks = currentTicks
+
+                  guard !coreLoads.isEmpty else { return (0, 0, 0) }
+                  let pCount = count >= 6 ? 2 : max(1, count / 2)
+                  let eCount = max(1, count - pCount)
+                  let eAvg = coreLoads.prefix(eCount).reduce(0, +) / Double(eCount)
+                  let pAvg = coreLoads.suffix(pCount).reduce(0, +) / Double(pCount)
+                  let tAvg = coreLoads.reduce(0, +) / Double(count)
+                  return (pAvg, eAvg, tAvg)
+              }
+
+              private func readMemoryUsedGB() -> Double {
+                  var stats = vm_statistics64()
+                  var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.size / MemoryLayout<integer_t>.size)
+                  let kr = withUnsafeMutablePointer(to: &stats) {
+                      $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                          host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count)
+                      }
+                  }
+                  guard kr == KERN_SUCCESS else { return 0 }
+                  let pageSize = Double(vm_kernel_page_size)
+                  let used = (Double(stats.active_count) + Double(stats.wire_count) + Double(stats.compressor_page_count)) * pageSize
+                  return used / 1_073_741_824.0
+              }
+
+              private func readNetworkBytes() -> (rx: UInt64, tx: UInt64) {
+                  var ifaddr: UnsafeMutablePointer<ifaddrs>?
+                  guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return (0, 0) }
+                  defer { freeifaddrs(ifaddr) }
+
+                  var rx: UInt64 = 0
+                  var tx: UInt64 = 0
+                  var ptr: UnsafeMutablePointer<ifaddrs>? = first
+                  while let cur = ptr {
+                      let name = String(cString: cur.pointee.ifa_name)
+                      if (name.hasPrefix("en") || name.hasPrefix("pdp_ip")),
+                         let addr = cur.pointee.ifa_addr,
+                         addr.pointee.sa_family == UInt8(AF_LINK),
+                         let data = cur.pointee.ifa_data {
+                          let ifData = data.assumingMemoryBound(to: if_data.self).pointee
+                          rx &+= UInt64(ifData.ifi_ibytes)
+                          tx &+= UInt64(ifData.ifi_obytes)
+                      }
+                      ptr = cur.pointee.ifa_next
+                  }
+                  return (rx, tx)
+              }
+          }
+          EOF
+
+          cat << 'EOF' > Sources/SpeedEngine.swift
+          import Foundation
+
+          enum NetMode: String, CaseIterable {
+              case idle = "待機監控"
+              case download = "下載測速"
+              case upload = "上傳測速"
+              case dual = "雙向滿載"
+          }
+
+          final class SpeedEngine: ObservableObject {
+              @Published var mode: NetMode = .idle
+              @Published var customEndpoint: String = ""
+
+              private var tasks: [URLSessionTask] = []
+              private var isRunning = false
+              private let session: URLSession
+
+              init() {
+                  let cfg = URLSessionConfiguration.ephemeral
+                  cfg.timeoutIntervalForRequest = 15
+                  cfg.timeoutIntervalForResource = 60
+                  cfg.httpMaximumConnectionsPerHost = 6
+                  cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+                  self.session = URLSession(configuration: cfg)
+              }
+
+              func setMode(_ newMode: NetMode) {
+                  mode = newMode
+                  stopWorkers()
+                  if newMode != .idle {
+                      startWorkers(for: newMode)
+                  }
+              }
+
+              private func stopWorkers() {
+                  isRunning = false
+                  for t in tasks { t.cancel() }
+                  tasks.removeAll()
+              }
+
+              private func startWorkers(for activeMode: NetMode) {
+                  isRunning = true
+                  let trimmed = customEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+                  let customURL = URL(string: trimmed)
+
+                  if activeMode == .download || activeMode == .dual {
+                      let dlURL = (customURL?.scheme?.hasPrefix("http") == true)
+                          ? customURL!
+                          : URL(string: "https://speed.cloudflare.com/__down?bytes=25000000")!
+                      for _ in 0..<3 {
+                          spawnDownload(url: dlURL)
+                      }
+                  }
+
+                  if activeMode == .upload || activeMode == .dual {
+                      let ulURL = (customURL?.scheme?.hasPrefix("http") == true)
+                          ? customURL!
+                          : URL(string: "https://speed.cloudflare.com/__up")!
+                      for _ in 0..<2 {
+                          spawnUpload(url: ulURL)
+                      }
+                  }
+              }
+
+              private func spawnDownload(url: URL) {
+                  guard isRunning else { return }
+                  var req = URLRequest(url: url)
+                  req.cachePolicy = .reloadIgnoringLocalCacheData
+                  let task = session.dataTask(with: req) { [weak self] _, _, _ in
+                      guard let self = self, self.isRunning else { return }
+                      self.spawnDownload(url: url)
+                  }
+                  tasks.append(task)
+                  task.resume()
+              }
+
+              private func spawnUpload(url: URL) {
+                  guard isRunning else { return }
+                  var req = URLRequest(url: url)
+                  req.httpMethod = "POST"
+                  req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+                  let payload = Data(repeating: 0x5A, count: 1_048_576)
+                  let task = session.uploadTask(with: req, from: payload) { [weak self] _, _, _ in
+                      guard let self = self, self.isRunning else { return }
+                      self.spawnUpload(url: url)
+                  }
+                  tasks.append(task)
+                  task.resume()
+              }
+          }
+          EOF
+
+          cat << 'EOF' > Sources/PipHudController.swift
+          import Foundation
+          import UIKit
+          import AVKit
+          import AVFoundation
+          import CoreMedia
+          import CoreVideo
+
+          final class PipHudController: NSObject, ObservableObject, AVPictureInPictureControllerDelegate, AVPictureInPictureSampleBufferPlaybackDelegate {
+              @Published var isPipActive = false
+
+              let displayLayer = AVSampleBufferDisplayLayer()
+              private var pipController: AVPictureInPictureController?
+              private var renderTimer: Timer?
+              private weak var monitor: SystemMonitor?
+              private var phase: CGFloat = 0
+
+              func setup(monitor: SystemMonitor) {
+                  self.monitor = monitor
+                  displayLayer.videoGravity = .resizeAspect
+                  guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
+                  let source = AVPictureInPictureController.ContentSource(
+                      sampleBufferDisplayLayer: displayLayer,
+                      playbackDelegate: self
+                  )
+                  let controller = AVPictureInPictureController(contentSource: source)
+                  controller.delegate = self
+                  controller.canStartPictureInPictureAutomaticallyFromInline = true
+                  self.pipController = controller
+                  startRendering()
+              }
+
+              func togglePiP() {
+                  guard let pip = pipController else { return }
+                  if pip.isPictureInPictureActive {
+                      pip.stopPictureInPicture()
+                  } else {
+                      enqueueFrame()
+                      pip.startPictureInPicture()
+                  }
+              }
+
+              private func startRendering() {
+                  renderTimer?.invalidate()
+                  renderTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+                      self?.enqueueFrame()
+                  }
+                  enqueueFrame()
+              }
+
+              private func enqueueFrame() {
+                  guard let buffer = makeSampleBuffer() else { return }
+                  if displayLayer.status == .failed {
+                      displayLayer.flush()
+                  }
+                  displayLayer.enqueue(buffer)
+              }
+
+              private func makeSampleBuffer() -> CMSampleBuffer? {
+                  let width = 480
+                  let height = 220
+                  phase += 0.08
+
+                  let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: height))
+                  let image = renderer.image { ctx in
+                      let rect = CGRect(x: 0, y: 0, width: width, height: height)
+                      UIColor(red: 0.94, green: 0.98, blue: 1.0, alpha: 1.0).setFill()
+                      ctx.fill(rect)
+
+                      // 彩虹外框
+                      let hue = phase.truncatingRemainder(dividingBy: 1.0)
+                      let borderColor = UIColor(hue: hue, saturation: 0.85, brightness: 0.95, alpha: 1.0)
+                      let borderPath = UIBezierPath(roundedRect: rect.insetBy(dx: 4, dy: 4), cornerRadius: 22)
+                      borderPath.lineWidth = 6
+                      borderColor.setStroke()
+                      borderPath.stroke()
+
+                      let m = monitor
+                      let pCore = m?.pCoreUsage ?? 0
+                      let eCore = m?.eCoreUsage ?? 0
+                      let ramUsed = m?.ramUsedGB ?? 0
+                      let ramTot = m?.ramTotalGB ?? 6
+                      let fps = m?.fps ?? 60
+                      let tempC = m?.estimatedCelsius ?? 35.0
+                      let tempK = m?.estimatedKelvin ?? 308.15
+                      let downMB = (m?.downBytesPerSec ?? 0) / 1_048_576.0
+                      let upMB = (m?.upBytesPerSec ?? 0) / 1_048_576.0
+
+                      let titleAttrs: [NSAttributedString.Key: Any] = [
+                          .font: UIFont.monospacedSystemFont(ofSize: 16, weight: .bold),
+                          .foregroundColor: UIColor(red: 0.08, green: 0.18, blue: 0.35, alpha: 1.0)
+                      ]
+                      let valAttrs: [NSAttributedString.Key: Any] = [
+                          .font: UIFont.monospacedSystemFont(ofSize: 15, weight: .semibold),
+                          .foregroundColor: UIColor(red: 0.12, green: 0.25, blue: 0.45, alpha: 1.0)
+                      ]
+
+                      NSString(string: String(format: "CPU P:%.0f%% E:%.0f%%   FPS %.0f", pCore, eCore, fps))
+                          .draw(at: CGPoint(x: 20, y: 18), withAttributes: titleAttrs)
+
+                      NSString(string: String(format: "RAM %.2f/%.1fGB   %.1f°C (%.1fK)", ramUsed, ramTot, tempC, tempK))
+                          .draw(at: CGPoint(x: 20, y: 48), withAttributes: valAttrs)
+
+                      NSString(string: String(format: "↓ %.2f MB/s   ↑ %.2f MB/s", downMB, upMB))
+                          .draw(at: CGPoint(x: 20, y: 80), withAttributes: titleAttrs)
+
+                      drawSparkline(ctx: ctx.cgContext, data: m?.downHistory ?? [], rect: CGRect(x: 20, y: 112, width: 210, height: 84), color: UIColor.systemBlue)
+                      drawSparkline(ctx: ctx.cgContext, data: m?.upHistory ?? [], rect: CGRect(x: 250, y: 112, width: 210, height: 84), color: UIColor.systemTeal)
+                  }
+
+                  guard let cgImage = image.cgImage else { return nil }
+                  var pixelBuffer: CVPixelBuffer?
+                  let attrs: [String: Any] = [
+                      kCVPixelBufferCGImageCompatibilityKey as String: true,
+                      kCVPixelBufferCGBitmapContextCompatibilityKey as String: true
+                  ]
+                  CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, attrs as CFDictionary, &pixelBuffer)
+                  guard let pb = pixelBuffer else { return nil }
+
+                  CVPixelBufferLockBaseAddress(pb, [])
+                  if let base = CVPixelBufferGetBaseAddress(pb) {
+                      let cs = CGColorSpaceCreateDeviceRGB()
+                      if let bmp = CGContext(
+                          data: base,
+                          width: width,
+                          height: height,
+                          bitsPerComponent: 8,
+                          bytesPerRow: CVPixelBufferGetBytesPerRow(pb),
+                          space: cs,
+                          bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+                      ) {
+                          bmp.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+                      }
+                  }
+                  CVPixelBufferUnlockBaseAddress(pb, [])
+
+                  var formatDesc: CMVideoFormatDescription?
+                  CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pb, formatDescriptionOut: &formatDesc)
+                  guard let fmt = formatDesc else { return nil }
+
+                  var timing = CMSampleTimingInfo(
+                      duration: CMTime(value: 1, timescale: 4),
+                      presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()),
+                      decodeTimeStamp: .invalid
+                  )
+                  var sampleBuffer: CMSampleBuffer?
+                  CMSampleBufferCreateReadyWithImageBuffer(
+                      allocator: kCFAllocatorDefault,
+                      imageBuffer: pb,
+                      formatDescription: fmt,
+                      sampleTiming: &timing,
+                      sampleBufferOut: &sampleBuffer
+                  )
+                  return sampleBuffer
+              }
+
+              private func drawSparkline(ctx: CGContext, data: [Double], rect: CGRect, color: UIColor) {
+                  UIColor.white.withAlphaComponent(0.75).setFill()
+                  UIBezierPath(roundedRect: rect, cornerRadius: 8).fill()
+                  guard data.count > 1 else { return }
+                  let maxVal = max(1024.0, data.max() ?? 1024.0)
+                  ctx.setStrokeColor(color.cgColor)
+                  ctx.setLineWidth(2.0)
+                  for (idx, val) in data.enumerated() {
+                      let x = rect.minX + CGFloat(idx) / CGFloat(data.count - 1) * rect.width
+                      let y = rect.maxY - CGFloat(val / maxVal) * (rect.height - 8) - 4
+                      if idx == 0 { ctx.move(to: CGPoint(x: x, y: y)) }
+                      else { ctx.addLine(to: CGPoint(x: x, y: y)) }
+                  }
+                  ctx.strokePath()
+              }
+
+              func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+                  isPipActive = true
+              }
+
+              func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+                  isPipActive = false
+              }
+
+              func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, setPlaying playing: Bool) {}
+              func pictureInPictureControllerTimeRangeForPlayback(_ pictureInPictureController: AVPictureInPictureController) -> CMTimeRange {
+                  CMTimeRange(start: .zero, duration: .positiveInfinity)
+              }
+              func pictureInPictureControllerIsPlaybackPaused(_ pictureInPictureController: AVPictureInPictureController) -> Bool { false }
+              func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, didTransitionToRenderSize newRenderSize: CMVideoDimensions) {}
+              func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, skipByInterval skipInterval: CMTime, completion completionHandler: @escaping () -> Void) {
+                  completionHandler()
+              }
+          }
+          EOF
+
+          cat << 'EOF' > Sources/ContentView.swift
+          import SwiftUI
+          import AVKit
+
+          struct SampleBufferHostView: UIViewRepresentable {
+              let layer: AVSampleBufferDisplayLayer
+              func makeUIView(context: Context) -> UIView {
+                  let v = UIView()
+                  layer.frame = CGRect(x: 0, y: 0, width: 240, height: 110)
+                  v.layer.addSublayer(layer)
+                  return v
+              }
+              func updateUIView(_ uiView: UIView, context: Context) {
+                  layer.frame = uiView.bounds
+              }
+          }
+
+          struct SparklineView: View {
+              let values: [Double]
+              let color: Color
+
+              var body: some View {
+                  GeometryReader { geo in
+                      let maxVal = max(1024.0, values.max() ?? 1024.0)
+                      Path { path in
+                          guard values.count > 1 else { return }
+                          for (i, v) in values.enumerated() {
+                              let x = geo.size.width * CGFloat(i) / CGFloat(values.count - 1)
+                              let y = geo.size.height * (1.0 - CGFloat(v / maxVal))
+                              if i == 0 { path.move(to: CGPoint(x: x, y: y)) }
+                              else { path.addLine(to: CGPoint(x: x, y: y)) }
+                          }
+                      }
+                      .stroke(color, lineWidth: 2)
+                  }
+              }
+          }
+
+          struct ContentView: View {
+              @StateObject private var monitor = SystemMonitor()
+              @StateObject private var speedEngine = SpeedEngine()
+              @StateObject private var pip = PipHudController()
+              @State private var glowAngle: Double = 0
+
+              private let rainbowColors: [Color] = [.red, .orange, .yellow, .green, .cyan, .blue, .purple, .red]
+
+              var body: some View {
+                  ZStack {
+                      LinearGradient(
+                          colors: [Color.white, Color(red: 0.87, green: 0.95, blue: 1.0)],
+                          startPoint: .topLeading,
+                          endPoint: .bottomTrailing
+                      )
+                      .ignoresSafeArea()
+
+                      ScrollView {
+                          VStack(spacing: 14) {
+                              HStack {
+                                  Text("系統遙測 & 網路壓力 HUD")
+                                      .font(.headline)
+                                      .foregroundColor(Color(red: 0.08, green: 0.2, blue: 0.38))
+                                  Spacer()
+                                  Button(action: { pip.togglePiP() }) {
+                                      Label(pip.isPipActive ? "關閉懸浮" : "子母畫面 HUD", systemImage: "pip.enter")
+                                          .font(.caption.bold())
+                                          .padding(.horizontal, 12)
+                                          .padding(.vertical, 7)
+                                          .background(Color.blue.opacity(0.15))
+                                          .foregroundColor(.blue)
+                                          .clipShape(Capsule())
+                                  }
+                              }
+
+                              SampleBufferHostView(layer: pip.displayLayer)
+                                  .frame(width: 240, height: 110)
+                                  .cornerRadius(14)
+                                  .overlay(
+                                      RoundedRectangle(cornerRadius: 14)
+                                          .stroke(
+                                              AngularGradient(colors: rainbowColors, center: .center, angle: .degrees(glowAngle)),
+                                              lineWidth: 3
+                                          )
+                                  )
+
+                              HStack(spacing: 12) {
+                                  metricCard(title: "P-Core 效能核", value: String(format: "%.1f%%", monitor.pCoreUsage), sub: String(format: "E-Core: %.1f%%", monitor.eCoreUsage))
+                                  metricCard(title: "記憶體 RAM", value: String(format: "%.2f GB", monitor.ramUsedGB), sub: String(format: "總計 %.1f GB", monitor.ramTotalGB))
+                              }
+
+                              HStack(spacing: 12) {
+                                  metricCard(title: "幀率 FPS", value: String(format: "%.0f", monitor.fps), sub: "CADisplayLink")
+                                  metricCard(
+                                      title: "熱狀態估算",
+                                      value: String(format: "%.1f°C / %.1fK", monitor.estimatedCelsius, monitor.estimatedKelvin),
+                                      sub: monitor.thermalText
+                                  )
+                              }
+
+                              VStack(alignment: .leading, spacing: 8) {
+                                  Text(String(format: "↓ 下載速率：%.2f MB/s", monitor.downBytesPerSec / 1_048_576.0))
+                                      .font(.subheadline.bold())
+                                      .foregroundColor(.blue)
+                                  SparklineView(values: monitor.downHistory, color: .blue)
+                                      .frame(height: 55)
+
+                                  Divider()
+
+                                  Text(String(format: "↑ 上傳速率：%.2f MB/s", monitor.upBytesPerSec / 1_048_576.0))
+                                      .font(.subheadline.bold())
+                                      .foregroundColor(.teal)
+                                  SparklineView(values: monitor.upHistory, color: .teal)
+                                      .frame(height: 55)
+                              }
+                              .padding(14)
+                              .background(.ultraThinMaterial)
+                              .cornerRadius(16)
+
+                              VStack(alignment: .leading, spacing: 10) {
+                                  Text("網路測速模式")
+                                      .font(.subheadline.bold())
+                                  Picker("測速模式", selection: Binding(
+                                      get: { speedEngine.mode },
+                                      set: { speedEngine.setMode($0) }
+                                  )) {
+                                      ForEach(NetMode.allCases, id: \.self) { m in
+                                          Text(m.rawValue).tag(m)
+                                      }
+                                  }
+                                  .pickerStyle(.segmented)
+
+                                  TextField("自訂區網 HTTP 測速端點（留空預設 Cloudflare）", text: $speedEngine.customEndpoint)
+                                      .textFieldStyle(.roundedBorder)
+                                      .font(.caption)
+                                      .autocapitalization(.none)
+                                      .disableAutocorrection(true)
+                              }
+                              .padding(14)
+                              .background(.ultraThinMaterial)
+                              .cornerRadius(16)
+                          }
+                          .padding()
+                      }
+                  }
+                  .onAppear {
+                      monitor.start()
+                      pip.setup(monitor: monitor)
+                      withAnimation(.linear(duration: 4).repeatForever(autoreverses: false)) {
+                          glowAngle = 360
+                      }
+                  }
+                  .onDisappear {
+                      monitor.stop()
+                  }
+              }
+
+              private func metricCard(title: String, value: String, sub: String) -> some View {
+                  VStack(alignment: .leading, spacing: 4) {
+                      Text(title)
+                          .font(.caption)
+                          .foregroundColor(.secondary)
+                      Text(value)
+                          .font(.title3.bold())
+                          .foregroundColor(Color(red: 0.08, green: 0.2, blue: 0.38))
+                      Text(sub)
+                          .font(.caption2)
+                          .foregroundColor(.secondary)
+                  }
+                  .frame(maxWidth: .infinity, alignment: .leading)
+                  .padding(12)
+                  .background(.ultraThinMaterial)
+                  .cornerRadius(14)
+              }
+          }
+          EOF
+
+      - name: Generate App Icon
+        run: |
+          mkdir -p Assets.xcassets/AppIcon.appiconset
+          cat << 'EOF' > Assets.xcassets/AppIcon.appiconset/Contents.json
+          {
+            "images" : [
+              { "filename" : "icon_120.png", "idiom" : "iphone", "scale" : "2x", "size" : "60x60" },
+              { "filename" : "icon_180.png", "idiom" : "iphone", "scale" : "3x", "size" : "60x60" },
+              { "filename" : "icon_1024.png", "idiom" : "ios-marketing", "scale" : "1x", "size" : "1024x1024" }
+            ],
+            "info" : { "author" : "xcode", "version" : 1 }
+          }
           EOF
           python3 -c '
-          import base64, zlib, json, os
-          raw = zlib.decompress(base64.b64decode(open("payload.b64").read()))
-          files = json.loads(raw.decode("utf-8"))
-          for path, content in files.items():
-              d = os.path.dirname(path)
-              if d: os.makedirs(d, exist_ok=True)
-              with open(path, "w", encoding="utf-8") as f:
-                  f.write(content)
-          '
-
-      - name: Generate App Icon PNGs
-        run: |
-          python3 -c '
-          import struct, zlib, math, os
+          import struct, zlib, math
 
           def make_png(size):
               w = h = size
@@ -171,28 +782,22 @@ jobs:
                       dist = math.hypot(dx, dy)
                       ang = math.atan2(dy, dx)
                       t = (ang + math.pi) / (2 * math.pi)
-                      # 天空藍漸層底色
-                      bg_r = int(20 + 25 * (y / h))
-                      bg_g = int(42 + 65 * (y / h))
-                      bg_b = int(78 + 115 * (y / h))
-                      r, g, b = bg_r, bg_g, bg_b
-                      # 彩虹光環
+                      r = int(20 + 25 * (y / h))
+                      g = int(42 + 65 * (y / h))
+                      b = int(78 + 115 * (y / h))
                       if r_ring_in <= dist <= r_ring_out:
                           hue = (t * 6.0) % 6.0
-                          c = 255
                           xcol = int(255 * (1 - abs(hue % 2 - 1)))
-                          if hue < 1: r, g, b = c, xcol, 70
-                          elif hue < 2: r, g, b = xcol, c, 90
-                          elif hue < 3: r, g, b = 60, c, 210
-                          elif hue < 4: r, g, b = 70, 175, c
-                          elif hue < 5: r, g, b = 155, 95, c
-                          else: r, g, b = c, 85, 195
-                      # 白色高光外框與核心圓點
+                          if hue < 1: r, g, b = 255, xcol, 70
+                          elif hue < 2: r, g, b = xcol, 255, 90
+                          elif hue < 3: r, g, b = 60, 255, 210
+                          elif hue < 4: r, g, b = 70, 175, 255
+                          elif hue < 5: r, g, b = 155, 95, 255
+                          else: r, g, b = 255, 85, 195
                       elif r_ring_out < dist <= r_outer:
                           r, g, b = 235, 246, 255
                       elif dist <= r_core:
                           r, g, b = 255, 255, 255
-                      # 測速指針
                       elif r_core < dist < r_ring_in * 0.92 and abs(ang + 0.65) < 0.09:
                           r, g, b = 255, 255, 255
                       row.extend((r, g, b, 255))
@@ -203,10 +808,8 @@ jobs:
               ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
               return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw_data, 9)) + chunk(b"IEND", b"")
 
-          out_dir = "Assets.xcassets/AppIcon.appiconset"
-          os.makedirs(out_dir, exist_ok=True)
           for s in (120, 180, 1024):
-              with open(f"{out_dir}/icon_{s}.png", "wb") as f:
+              with open(f"Assets.xcassets/AppIcon.appiconset/icon_{s}.png", "wb") as f:
                   f.write(make_png(s))
           '
 
