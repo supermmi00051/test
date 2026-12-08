@@ -17,6 +17,8 @@ jobs:
 
       - name: Write Project Spec
         run: |
+          rm -rf Sources Resources Assets.xcassets project.yml Info.plist
+
           cat << 'EOF' > project.yml
           name: PerfHUD
           options:
@@ -31,6 +33,7 @@ jobs:
               platform: iOS
               sources:
                 - path: Sources
+                - path: Resources
                 - path: Assets.xcassets
               settings:
                 base:
@@ -99,25 +102,37 @@ jobs:
                   }
               }
 
+              private func appendUInt32LE(_ v: UInt32, to data: inout Data) {
+                  data.append(UInt8(v & 0xff))
+                  data.append(UInt8((v >> 8) & 0xff))
+                  data.append(UInt8((v >> 16) & 0xff))
+                  data.append(UInt8((v >> 24) & 0xff))
+              }
+
+              private func appendUInt16LE(_ v: UInt16, to data: inout Data) {
+                  data.append(UInt8(v & 0xff))
+                  data.append(UInt8((v >> 8) & 0xff))
+              }
+
               private func makeSilentWav(durationSec: Int, sampleRate: Int) -> Data {
                   let numSamples = durationSec * sampleRate
-                  let dataSize = numSamples * 2
-                  let chunkSize = 36 + dataSize
+                  let dataSize = UInt32(numSamples * 2)
+                  let chunkSize = UInt32(36) + dataSize
                   var data = Data()
-                  data.append("RIFF".data(using: .ascii)!)
-                  data.append(Swift.withUnsafeBytes(of: UInt32(chunkSize).littleEndian) { Data($0) })
-                  data.append("WAVE".data(using: .ascii)!)
-                  data.append("fmt ".data(using: .ascii)!)
-                  data.append(Swift.withUnsafeBytes(of: UInt32(16).littleEndian) { Data($0) })
-                  data.append(Swift.withUnsafeBytes(of: UInt16(1).littleEndian) { Data($0) })
-                  data.append(Swift.withUnsafeBytes(of: UInt16(1).littleEndian) { Data($0) })
-                  data.append(Swift.withUnsafeBytes(of: UInt32(sampleRate).littleEndian) { Data($0) })
-                  data.append(Swift.withUnsafeBytes(of: UInt32(sampleRate * 2).littleEndian) { Data($0) })
-                  data.append(Swift.withUnsafeBytes(of: UInt16(2).littleEndian) { Data($0) })
-                  data.append(Swift.withUnsafeBytes(of: UInt16(16).littleEndian) { Data($0) })
-                  data.append("data".data(using: .ascii)!)
-                  data.append(Swift.withUnsafeBytes(of: UInt32(dataSize).littleEndian) { Data($0) })
-                  data.append(Data(count: dataSize))
+                  data.append(contentsOf: [0x52, 0x49, 0x46, 0x46])
+                  appendUInt32LE(chunkSize, to: &data)
+                  data.append(contentsOf: [0x57, 0x41, 0x56, 0x45])
+                  data.append(contentsOf: [0x66, 0x6d, 0x74, 0x20])
+                  appendUInt32LE(16, to: &data)
+                  appendUInt16LE(1, to: &data)
+                  appendUInt16LE(1, to: &data)
+                  appendUInt32LE(UInt32(sampleRate), to: &data)
+                  appendUInt32LE(UInt32(sampleRate * 2), to: &data)
+                  appendUInt16LE(2, to: &data)
+                  appendUInt16LE(16, to: &data)
+                  data.append(contentsOf: [0x64, 0x61, 0x74, 0x61])
+                  appendUInt32LE(dataSize, to: &data)
+                  data.append(Data(count: Int(dataSize)))
                   return data
               }
           }
@@ -424,11 +439,84 @@ jobs:
           }
           EOF
 
-          cat << 'EOF' > Sources/HudHTML.swift
-          import Foundation
+          cat << 'EOF' > Sources/ContentView.swift
+          import SwiftUI
+          import WebKit
 
-          enum HudHTML {
-              static let content = #"""
+          final class WebCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+              let monitor = SystemMonitor()
+              let speedEngine = SpeedEngine()
+              weak var webView: WKWebView?
+
+              override init() {
+                  super.init()
+                  monitor.onTelemetryJSON = { [weak self] json in
+                      DispatchQueue.main.async {
+                          self?.webView?.evaluateJavaScript("if(window.updateNativeTelemetry){window.updateNativeTelemetry(\(json));}", completionHandler: nil)
+                      }
+                  }
+              }
+
+              func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+                  guard message.name == "hudBridge",
+                        let dict = message.body as? [String: Any],
+                        let action = dict["action"] as? String else { return }
+
+                  SilentAudioKeeper.shared.start()
+                  if action == "setMode" {
+                      let mode = dict["mode"] as? String ?? "paused"
+                      let url = dict["url"] as? String ?? ""
+                      speedEngine.setMode(mode, customEndpoint: url)
+                  }
+              }
+
+              func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+                  monitor.start()
+              }
+          }
+
+          struct HudWebView: UIViewRepresentable {
+              func makeCoordinator() -> WebCoordinator {
+                  WebCoordinator()
+              }
+
+              func makeUIView(context: Context) -> WKWebView {
+                  let contentController = WKUserContentController()
+                  contentController.add(context.coordinator, name: "hudBridge")
+
+                  let config = WKWebViewConfiguration()
+                  config.userContentController = contentController
+                  config.allowsInlineMediaPlayback = true
+                  config.allowsPictureInPictureMediaPlayback = true
+                  config.mediaTypesRequiringUserActionForPlayback = []
+
+                  let webView = WKWebView(frame: .zero, configuration: config)
+                  webView.navigationDelegate = context.coordinator
+                  webView.isOpaque = false
+                  webView.backgroundColor = .clear
+                  webView.scrollView.bounces = true
+                  context.coordinator.webView = webView
+
+                  if let htmlURL = Bundle.main.url(forResource: "hud", withExtension: "html") {
+                      webView.loadFileURL(htmlURL, allowingReadAccessTo: htmlURL.deletingLastPathComponent())
+                  }
+                  return webView
+              }
+
+              func updateUIView(_ uiView: WKWebView, context: Context) {}
+          }
+
+          struct ContentView: View {
+              var body: some View {
+                  HudWebView()
+              }
+          }
+          EOF
+
+      - name: Write Embedded HUD Web App
+        run: |
+          mkdir -p Resources
+          cat << 'EOF' > Resources/hud.html
           <!DOCTYPE html>
           <html lang="zh-Hant">
           <head>
@@ -496,685 +584,4 @@ jobs:
               border: 1.5px solid rgba(0, 0, 0, 0.12);
               border-radius: 11px;
               padding: 10px 4px;
-              font-size: 14px;
-              font-weight: 600;
-              color: #364152;
-              text-align: center;
-              cursor: pointer;
-              backdrop-filter: blur(10px);
-              -webkit-backdrop-filter: blur(10px);
-            }
-            .pill-btn.active {
-              border-color: #1472f5;
-              color: #1472f5;
-              background: rgba(20, 114, 245, 0.08);
-              font-weight: 700;
-            }
-            .hud-stage {
-              position: relative;
-              width: 100%;
-              border-radius: 22px;
-              overflow: hidden;
-              box-shadow: 0 10px 26px rgba(15, 35, 70, 0.14);
-            }
-            #hudCanvas {
-              display: block;
-              width: 100%;
-              height: auto;
-            }
-            #pipVideo {
-              position: fixed;
-              width: 2px;
-              height: 2px;
-              opacity: 0.01;
-              pointer-events: none;
-              bottom: 0;
-              right: 0;
-            }
-            .info-card {
-              background: rgba(255, 255, 255, 0.88);
-              border: 1px solid rgba(0, 0, 0, 0.08);
-              border-radius: 16px;
-              padding: 13px 14px;
-              display: flex;
-              flex-direction: column;
-              gap: 7px;
-              backdrop-filter: blur(12px);
-              -webkit-backdrop-filter: blur(12px);
-            }
-            .info-amber {
-              font-size: 13px;
-              font-weight: 700;
-              color: #a65814;
-            }
-            .info-gray {
-              font-size: 13px;
-              font-weight: 600;
-              color: #4b5563;
-            }
-            .url-input {
-              width: 100%;
-              border: 1px solid rgba(0, 0, 0, 0.16);
-              border-radius: 9px;
-              padding: 10px 12px;
-              font-size: 13px;
-              background: #ffffff;
-              color: #111827;
-              outline: none;
-            }
-            .url-input:focus { border-color: #1472f5; }
-          </style>
-          </head>
-          <body>
-            <canvas id="bgCanvas"></canvas>
-            <img id="bgImage" alt="" />
-            <video id="bgVideo" playsinline muted loop autoplay></video>
-            <input type="file" id="mediaPicker" accept="image/*,video/*" style="display:none" />
-
-            <div class="wrap">
-              <button class="hero-btn" id="heroBtn">點此啟動八線測速 + 彈出大字體畫中畫</button>
-
-              <div class="btn-row-4" id="modeRow">
-                <button class="pill-btn" data-mode="dual">雙向全開</button>
-                <button class="pill-btn" data-mode="upload">僅上傳</button>
-                <button class="pill-btn" data-mode="download">僅下載</button>
-                <button class="pill-btn active" data-mode="paused">暫停測速</button>
-              </div>
-
-              <div class="btn-row-3" id="bgRow">
-                <button class="pill-btn active" data-bg="gray">漸層灰背景</button>
-                <button class="pill-btn" data-bg="rain">動態雨景</button>
-                <button class="pill-btn" data-bg="media">載入照片/影片</button>
-              </div>
-
-              <div class="hud-stage">
-                <canvas id="hudCanvas" width="960" height="460"></canvas>
-              </div>
-
-              <div class="info-card">
-                <div class="info-amber" id="sourceLine">數據來源：iOS Mach 核心硬體直讀（節能與效能獨立採樣）</div>
-                <div class="info-gray">連線節點：八線多路徑高速邊緣節點（可自訂下方網址）</div>
-                <input class="url-input" id="customUrl" type="url" placeholder="選填：輸入自訂區域網路接收網址（留空則使用多路徑高速節點）" />
-              </div>
-            </div>
-
-            <video id="pipVideo" playsinline muted autoplay></video>
-
-          <script>
-            const state = {
-              ramPct: 0,
-              ramUsed: 0,
-              ramTotal: 6.0,
-              upMB: 0,
-              downMB: 0,
-              totalCpu: 0,
-              eCpu: 0,
-              pCpu: 0,
-              eCount: 4,
-              pCount: 2,
-              fps: 60,
-              thermalLevel: 0,
-              thermalName: "正常",
-              tempC: 34.5,
-              tempK: 307.65,
-              upHist: new Array(60).fill(0),
-              downHist: new Array(60).fill(0),
-              sumHist: new Array(60).fill(0),
-              cpuAllHist: new Array(60).fill(0),
-              cpuEHist: new Array(60).fill(0),
-              cpuPHist: new Array(60).fill(0),
-              mode: "paused",
-              phase: 0
-            };
-
-            function postNative(payload) {
-              if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.hudBridge) {
-                window.webkit.messageHandlers.hudBridge.postMessage(payload);
-              }
-            }
-
-            window.updateNativeTelemetry = function(d) {
-              state.ramPct = d.ramPct || 0;
-              state.ramUsed = d.ramUsed || 0;
-              state.ramTotal = d.ramTotal || 6.0;
-              state.upMB = d.upMB || 0;
-              state.downMB = d.downMB || 0;
-              state.totalCpu = d.totalCpu || 0;
-              state.eCpu = d.eCpu || 0;
-              state.pCpu = d.pCpu || 0;
-              state.eCount = d.eCount || 4;
-              state.pCount = d.pCount || 2;
-              state.fps = d.fps || 60;
-              state.thermalLevel = d.thermalLevel || 0;
-              state.thermalName = d.thermalName || "正常";
-              state.tempC = d.tempC || 34.5;
-              state.tempK = d.tempK || 307.65;
-
-              const sumMB = state.upMB + state.downMB;
-              state.upHist.push(state.upMB); state.upHist.shift();
-              state.downHist.push(state.downMB); state.downHist.shift();
-              state.sumHist.push(sumMB); state.sumHist.shift();
-
-              state.cpuAllHist.push(state.totalCpu); state.cpuAllHist.shift();
-              state.cpuEHist.push(state.eCpu); state.cpuEHist.shift();
-              state.cpuPHist.push(state.pCpu); state.cpuPHist.shift();
-
-              document.getElementById("sourceLine").textContent =
-                `數據來源：iOS Mach 核心硬體直讀（${state.thermalName} ${state.tempC.toFixed(1)}°C / ${state.tempK.toFixed(1)}K）`;
-            };
-
-            const modeRow = document.getElementById("modeRow");
-            const customUrlInput = document.getElementById("customUrl");
-            function applyMode(newMode) {
-              state.mode = newMode;
-              modeRow.querySelectorAll(".pill-btn").forEach(b => {
-                b.classList.toggle("active", b.dataset.mode === newMode);
-              });
-              postNative({ action: "setMode", mode: newMode, url: customUrlInput.value.trim() });
-            }
-            modeRow.addEventListener("click", e => {
-              const btn = e.target.closest(".pill-btn");
-              if (btn) applyMode(btn.dataset.mode);
-            });
-
-            const bgRow = document.getElementById("bgRow");
-            const bgCanvas = document.getElementById("bgCanvas");
-            const bgCtx = bgCanvas.getContext("2d");
-            const bgImage = document.getElementById("bgImage");
-            const bgVideo = document.getElementById("bgVideo");
-            const mediaPicker = document.getElementById("mediaPicker");
-            let rainActive = false;
-            const drops = Array.from({ length: 85 }, () => ({
-              x: Math.random(),
-              y: Math.random(),
-              len: 14 + Math.random() * 18,
-              spd: 0.012 + Math.random() * 0.015
-            }));
-
-            function resizeBg() {
-              bgCanvas.width = window.innerWidth * devicePixelRatio;
-              bgCanvas.height = window.innerHeight * devicePixelRatio;
-            }
-            window.addEventListener("resize", resizeBg);
-            resizeBg();
-
-            function rainLoop() {
-              if (!rainActive) return;
-              const w = bgCanvas.width, h = bgCanvas.height;
-              const g = bgCtx.createLinearGradient(0, 0, 0, h);
-              g.addColorStop(0, "#1d2736");
-              g.addColorStop(1, "#324359");
-              bgCtx.fillStyle = g;
-              bgCtx.fillRect(0, 0, w, h);
-              bgCtx.strokeStyle = "rgba(255,255,255,0.28)";
-              bgCtx.lineWidth = 2;
-              bgCtx.beginPath();
-              for (const d of drops) {
-                const px = d.x * w, py = d.y * h;
-                bgCtx.moveTo(px, py);
-                bgCtx.lineTo(px - 4, py + d.len * devicePixelRatio);
-                d.y += d.spd;
-                if (d.y > 1.05) { d.y = -0.05; d.x = Math.random(); }
-              }
-              bgCtx.stroke();
-              requestAnimationFrame(rainLoop);
-            }
-
-            bgRow.addEventListener("click", e => {
-              const btn = e.target.closest(".pill-btn");
-              if (!btn) return;
-              const bg = btn.dataset.bg;
-              bgRow.querySelectorAll(".pill-btn").forEach(b => b.classList.toggle("active", b === btn));
-              if (bg === "gray") {
-                rainActive = false;
-                bgCanvas.style.display = "none";
-                bgImage.style.display = "none";
-                bgVideo.style.display = "none";
-              } else if (bg === "rain") {
-                bgImage.style.display = "none";
-                bgVideo.style.display = "none";
-                bgCanvas.style.display = "block";
-                if (!rainActive) { rainActive = true; requestAnimationFrame(rainLoop); }
-              } else if (bg === "media") {
-                mediaPicker.click();
-              }
-            });
-
-            mediaPicker.addEventListener("change", e => {
-              const file = e.target.files && e.target.files[0];
-              if (!file) return;
-              const url = URL.createObjectURL(file);
-              rainActive = false;
-              bgCanvas.style.display = "none";
-              if (file.type.startsWith("video/")) {
-                bgImage.style.display = "none";
-                bgVideo.src = url;
-                bgVideo.style.display = "block";
-                bgVideo.play().catch(() => {});
-              } else {
-                bgVideo.style.display = "none";
-                bgImage.src = url;
-                bgImage.style.display = "block";
-              }
-            });
-
-            const hudCanvas = document.getElementById("hudCanvas");
-            const ctx = hudCanvas.getContext("2d");
-
-            function roundRectPath(c, x, y, w, h, r) {
-              c.beginPath();
-              c.moveTo(x + r, y);
-              c.arcTo(x + w, y, x + w, y + h, r);
-              c.arcTo(x + w, y + h, x, y + h, r);
-              c.arcTo(x, y + h, x, y, r);
-              c.arcTo(x, y, x + w, y, r);
-              c.closePath();
-            }
-
-            function drawLine(c, rect, arr, maxVal, color, lw) {
-              if (arr.length < 2) return;
-              c.save();
-              c.strokeStyle = color;
-              c.lineWidth = lw;
-              c.lineJoin = "round";
-              c.lineCap = "round";
-              c.beginPath();
-              for (let i = 0; i < arr.length; i++) {
-                const v = Math.max(0, Math.min(maxVal, arr[i]));
-                const px = rect.x + (i / (arr.length - 1)) * rect.w;
-                const py = rect.y + rect.h - (v / maxVal) * rect.h;
-                if (i === 0) c.moveTo(px, py);
-                else c.lineTo(px, py);
-              }
-              c.stroke();
-              c.restore();
-            }
-
-            function renderHud() {
-              const W = hudCanvas.width, H = hudCanvas.height;
-              state.phase = (state.phase + 0.025) % (Math.PI * 2);
-
-              ctx.clearRect(0, 0, W, H);
-              const cx = W / 2 + Math.cos(state.phase) * 140;
-              const cy = H / 2 + Math.sin(state.phase) * 90;
-              const grad = ctx.createLinearGradient(cx - 420, cy - 220, cx + 420, cy + 220);
-              grad.addColorStop(0.00, "#ff375f");
-              grad.addColorStop(0.18, "#ff9f0a");
-              grad.addColorStop(0.36, "#ffd60a");
-              grad.addColorStop(0.54, "#30d158");
-              grad.addColorStop(0.72, "#32ade6");
-              grad.addColorStop(0.88, "#5e5ce6");
-              grad.addColorStop(1.00, "#ff375f");
-
-              roundRectPath(ctx, 0, 0, W, H, 34);
-              ctx.fillStyle = grad;
-              ctx.fill();
-
-              const pad = 12;
-              const ix = pad, iy = pad, iw = W - pad * 2, ih = H - pad * 2;
-              roundRectPath(ctx, ix, iy, iw, ih, 24);
-              ctx.fillStyle = "rgba(247, 249, 252, 0.95)";
-              ctx.fill();
-
-              const topY = iy + 14;
-              const topH = 128;
-              const colW = iw / 4;
-              ctx.strokeStyle = "rgba(0,0,0,0.08)";
-              ctx.lineWidth = 1.5;
-              ctx.beginPath();
-              for (let c = 1; c <= 3; c++) {
-                const lx = ix + colW * c;
-                ctx.moveTo(lx, topY + 6);
-                ctx.lineTo(lx, topY + topH - 6);
-              }
-              const midY = topY + topH + 10;
-              ctx.moveTo(ix + 16, midY);
-              ctx.lineTo(ix + iw - 16, midY);
-              ctx.stroke();
-
-              const c1 = ix + 18;
-              ctx.fillStyle = "#e11d64";
-              ctx.font = "700 20px -apple-system, sans-serif";
-              ctx.fillText("RAM", c1, topY + 24);
-              ctx.fillStyle = "#18202c";
-              ctx.font = "800 44px -apple-system, sans-serif";
-              ctx.fillText(`${Math.round(state.ramPct)}%`, c1, topY + 74);
-              ctx.fillStyle = "#64748b";
-              ctx.font = "700 19px -apple-system, sans-serif";
-              ctx.fillText(`${state.ramUsed.toFixed(1)}/${state.ramTotal.toFixed(1)}G`, c1, topY + 112);
-
-              const c2 = ix + colW + 14;
-              ctx.fillStyle = "#2563eb";
-              ctx.font = "700 20px -apple-system, sans-serif";
-              ctx.fillText("ネットワーク", c2, topY + 24);
-              ctx.fillStyle = "#18202c";
-              ctx.font = "800 33px -apple-system, sans-serif";
-              ctx.fillText(`↑${state.upMB.toFixed(1)} ↓${state.downMB.toFixed(1)}`, c2, topY + 72);
-              ctx.fillStyle = "#ea580c";
-              ctx.font = "700 19px -apple-system, sans-serif";
-              ctx.fillText(`Σ ${(state.upMB + state.downMB).toFixed(1)} MB/s`, c2, topY + 112);
-
-              const c3 = ix + colW * 2 + 16;
-              ctx.fillStyle = "#ea580c";
-              ctx.font = "700 20px -apple-system, sans-serif";
-              ctx.fillText("CPU (實測值)", c3, topY + 24);
-              ctx.fillStyle = "#18202c";
-              ctx.font = "800 44px -apple-system, sans-serif";
-              ctx.fillText(`${Math.round(state.totalCpu)}%`, c3, topY + 74);
-              ctx.fillStyle = "#9a5b25";
-              ctx.font = "700 19px -apple-system, sans-serif";
-              ctx.fillText(`E:${Math.round(state.eCpu)}% P:${Math.round(state.pCpu)}%`, c3, topY + 112);
-
-              const c4 = ix + colW * 3 + 18;
-              ctx.fillStyle = "#64748b";
-              ctx.font = "700 20px -apple-system, sans-serif";
-              ctx.fillText("fps", c4, topY + 24);
-              const dotColors = ["#22c55e", "#f59e0b", "#f97316", "#ef4444"];
-              ctx.fillStyle = dotColors[state.thermalLevel] || "#22c55e";
-              ctx.beginPath();
-              ctx.arc(c4 + 44, topY + 17, 6.5, 0, Math.PI * 2);
-              ctx.fill();
-
-              ctx.fillStyle = "#18202c";
-              ctx.font = "800 44px -apple-system, sans-serif";
-              ctx.fillText(`${Math.round(state.fps)}`, c4, topY + 74);
-              ctx.fillStyle = "#64748b";
-              ctx.font = "700 19px -apple-system, sans-serif";
-              ctx.fillText("1s採/0.5s繪", c4, topY + 112);
-
-              const chartY = midY + 12;
-              const chartH = ih - (chartY - iy) - 14;
-              const halfW = (iw - 44) / 2;
-              const leftRect = { x: ix + 16, y: chartY, w: halfW, h: chartH };
-              const rightRect = { x: ix + 16 + halfW + 12, y: chartY, w: halfW, h: chartH };
-
-              roundRectPath(ctx, leftRect.x, leftRect.y, leftRect.w, leftRect.h, 16);
-              ctx.fillStyle = "rgba(255,255,255,0.78)";
-              ctx.fill();
-              ctx.fillStyle = "#1e293b";
-              ctx.font = "700 19px -apple-system, sans-serif";
-              ctx.fillText("60秒 ネットワーク", leftRect.x + 14, leftRect.y + 26);
-
-              ctx.font = "700 16px -apple-system, sans-serif";
-              ctx.fillStyle = "#2563eb";
-              ctx.fillText("↑上傳", leftRect.x + 14, leftRect.y + 52);
-              ctx.fillStyle = "#16a34a";
-              ctx.fillText("↓下載", leftRect.x + 86, leftRect.y + 52);
-              ctx.fillStyle = "#ea580c";
-              ctx.fillText("Σ加總", leftRect.x + 158, leftRect.y + 52);
-
-              const lPlot = { x: leftRect.x + 14, y: leftRect.y + 66, w: leftRect.w - 28, h: leftRect.h - 78 };
-              ctx.strokeStyle = "rgba(0,0,0,0.06)";
-              ctx.lineWidth = 1.2;
-              ctx.beginPath();
-              for (let g = 0; g <= 2; g++) {
-                const gy = lPlot.y + (lPlot.h * g) / 2;
-                ctx.moveTo(lPlot.x, gy);
-                ctx.lineTo(lPlot.x + lPlot.w, gy);
-              }
-              ctx.stroke();
-
-              const maxNet = Math.max(5, ...state.sumHist) * 1.15;
-              drawLine(ctx, lPlot, state.downHist, maxNet, "#16a34a", 3.0);
-              drawLine(ctx, lPlot, state.upHist, maxNet, "#2563eb", 3.0);
-              drawLine(ctx, lPlot, state.sumHist, maxNet, "#f59e0b", 3.4);
-
-              roundRectPath(ctx, rightRect.x, rightRect.y, rightRect.w, rightRect.h, 16);
-              ctx.fillStyle = "rgba(255,255,255,0.78)";
-              ctx.fill();
-              ctx.fillStyle = "#1e293b";
-              ctx.font = "700 19px -apple-system, sans-serif";
-              ctx.fillText("60秒 CPU (實測值)", rightRect.x + 14, rightRect.y + 26);
-
-              ctx.fillStyle = "#64748b";
-              ctx.font = "600 15px -apple-system, sans-serif";
-              ctx.fillText("0~100%", rightRect.x + rightRect.w - 78, rightRect.y + 26);
-
-              ctx.font = "700 16px -apple-system, sans-serif";
-              ctx.fillStyle = "#ea580c";
-              ctx.fillText("●全部", rightRect.x + 14, rightRect.y + 52);
-              ctx.fillStyle = "#16a34a";
-              ctx.fillText(`●${state.eCount}節能`, rightRect.x + 86, rightRect.y + 52);
-              ctx.fillStyle = "#e11d48";
-              ctx.fillText(`●${state.pCount}效能`, rightRect.x + 166, rightRect.y + 52);
-
-              const rPlot = { x: rightRect.x + 14, y: rightRect.y + 66, w: rightRect.w - 28, h: rightRect.h - 78 };
-              ctx.strokeStyle = "rgba(0,0,0,0.06)";
-              ctx.lineWidth = 1.2;
-              ctx.beginPath();
-              for (let g = 0; g <= 2; g++) {
-                const gy = rPlot.y + (rPlot.h * g) / 2;
-                ctx.moveTo(rPlot.x, gy);
-                ctx.lineTo(rPlot.x + rPlot.w, gy);
-              }
-              ctx.stroke();
-
-              drawLine(ctx, rPlot, state.cpuEHist, 100, "#16a34a", 3.0);
-              drawLine(ctx, rPlot, state.cpuPHist, 100, "#e11d48", 3.0);
-              drawLine(ctx, rPlot, state.cpuAllHist, 100, "#f59e0b", 3.4);
-            }
-
-            renderHud();
-            setInterval(renderHud, 120);
-
-            const pipVideo = document.getElementById("pipVideo");
-            const heroBtn = document.getElementById("heroBtn");
-            let streamBound = false;
-
-            function ensureStream() {
-              if (!streamBound && hudCanvas.captureStream) {
-                pipVideo.srcObject = hudCanvas.captureStream(15);
-                streamBound = true;
-              }
-            }
-            ensureStream();
-
-            function syncPipLabel(active) {
-              heroBtn.textContent = active
-                ? "八線測速運行中 • 點擊收回大字體畫中畫"
-                : "點此啟動八線測速 + 彈出大字體畫中畫";
-            }
-
-            pipVideo.addEventListener("enterpictureinpicture", () => syncPipLabel(true));
-            pipVideo.addEventListener("leavepictureinpicture", () => syncPipLabel(false));
-            pipVideo.addEventListener("webkitpresentationmodechanged", () => {
-              syncPipLabel(pipVideo.webkitPresentationMode === "picture-in-picture");
-            });
-
-            heroBtn.addEventListener("click", async () => {
-              if (state.mode === "paused") {
-                applyMode("dual");
-              }
-              ensureStream();
-              try { await pipVideo.play(); } catch (_) {}
-
-              try {
-                if (document.pictureInPictureElement) {
-                  await document.exitPictureInPicture();
-                  return;
-                }
-                if (pipVideo.webkitPresentationMode === "picture-in-picture") {
-                  pipVideo.webkitSetPresentationMode("inline");
-                  return;
-                }
-                if (typeof pipVideo.requestPictureInPicture === "function") {
-                  await pipVideo.requestPictureInPicture();
-                } else if (typeof pipVideo.webkitSetPresentationMode === "function") {
-                  pipVideo.webkitSetPresentationMode("picture-in-picture");
-                }
-              } catch (err) {
-                if (typeof pipVideo.webkitSetPresentationMode === "function") {
-                  try { pipVideo.webkitSetPresentationMode("picture-in-picture"); } catch (_) {}
-                }
-              }
-            });
-          </script>
-          </body>
-          </html>
-          """#
-          }
-          EOF
-
-          cat << 'EOF' > Sources/ContentView.swift
-          import SwiftUI
-          import WebKit
-
-          final class WebCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
-              let monitor = SystemMonitor()
-              let speedEngine = SpeedEngine()
-              weak var webView: WKWebView?
-
-              override init() {
-                  super.init()
-                  monitor.onTelemetryJSON = { [weak self] json in
-                      DispatchQueue.main.async {
-                          self?.webView?.evaluateJavaScript("if(window.updateNativeTelemetry){window.updateNativeTelemetry(\(json));}", completionHandler: nil)
-                      }
-                  }
-              }
-
-              func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-                  guard message.name == "hudBridge",
-                        let dict = message.body as? [String: Any],
-                        let action = dict["action"] as? String else { return }
-
-                  SilentAudioKeeper.shared.start()
-                  if action == "setMode" {
-                      let mode = dict["mode"] as? String ?? "paused"
-                      let url = dict["url"] as? String ?? ""
-                      speedEngine.setMode(mode, customEndpoint: url)
-                  }
-              }
-
-              func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-                  monitor.start()
-              }
-          }
-
-          struct HudWebView: UIViewRepresentable {
-              @StateObject private var holder = CoordinatorHolder()
-
-              final class CoordinatorHolder: ObservableObject {
-                  let coordinator = WebCoordinator()
-              }
-
-              func makeUIView(context: Context) -> WKWebView {
-                  let contentController = WKUserContentController()
-                  contentController.add(holder.coordinator, name: "hudBridge")
-
-                  let config = WKWebViewConfiguration()
-                  config.userContentController = contentController
-                  config.allowsInlineMediaPlayback = true
-                  config.allowsPictureInPictureMediaPlayback = true
-                  config.mediaTypesRequiringUserActionForPlayback = []
-
-                  let webView = WKWebView(frame: .zero, configuration: config)
-                  webView.navigationDelegate = holder.coordinator
-                  webView.isOpaque = false
-                  webView.backgroundColor = .clear
-                  webView.scrollView.bounces = true
-                  holder.coordinator.webView = webView
-
-                  webView.loadHTMLString(HudHTML.content, baseURL: URL(string: "https://localhost/"))
-                  return webView
-              }
-
-              func updateUIView(_ uiView: WKWebView, context: Context) {}
-          }
-
-          struct ContentView: View {
-              var body: some View {
-                  HudWebView()
-              }
-          }
-          EOF
-
-      - name: Generate App Icon
-        run: |
-          mkdir -p Assets.xcassets/AppIcon.appiconset
-          cat << 'EOF' > Assets.xcassets/AppIcon.appiconset/Contents.json
-          {
-            "images" : [
-              { "filename" : "icon_120.png", "idiom" : "iphone", "scale" : "2x", "size" : "60x60" },
-              { "filename" : "icon_180.png", "idiom" : "iphone", "scale" : "3x", "size" : "60x60" },
-              { "filename" : "icon_1024.png", "idiom" : "ios-marketing", "scale" : "1x", "size" : "1024x1024" }
-            ],
-            "info" : { "author" : "xcode", "version" : 1 }
-          }
-          EOF
-          python3 -c '
-          import struct, zlib, math
-
-          def make_png(size):
-              w = h = size
-              cx = cy = (size - 1) / 2.0
-              r_outer = size * 0.44
-              r_ring_in = size * 0.34
-              r_ring_out = size * 0.40
-              r_core = size * 0.14
-              rows = []
-              for y in range(h):
-                  row = bytearray([0])
-                  for x in range(w):
-                      dx, dy = x - cx, y - cy
-                      dist = math.hypot(dx, dy)
-                      ang = math.atan2(dy, dx)
-                      t = (ang + math.pi) / (2 * math.pi)
-                      r = int(20 + 25 * (y / h))
-                      g = int(42 + 65 * (y / h))
-                      b = int(78 + 115 * (y / h))
-                      if r_ring_in <= dist <= r_ring_out:
-                          hue = (t * 6.0) % 6.0
-                          xcol = int(255 * (1 - abs(hue % 2 - 1)))
-                          if hue < 1: r, g, b = 255, xcol, 70
-                          elif hue < 2: r, g, b = xcol, 255, 90
-                          elif hue < 3: r, g, b = 60, 255, 210
-                          elif hue < 4: r, g, b = 70, 175, 255
-                          elif hue < 5: r, g, b = 155, 95, 255
-                          else: r, g, b = 255, 85, 195
-                      elif r_ring_out < dist <= r_outer:
-                          r, g, b = 235, 246, 255
-                      elif dist <= r_core:
-                          r, g, b = 255, 255, 255
-                      elif r_core < dist < r_ring_in * 0.92 and abs(ang + 0.65) < 0.09:
-                          r, g, b = 255, 255, 255
-                      row.extend((r, g, b, 255))
-                  rows.append(bytes(row))
-              raw_data = b"".join(rows)
-              def chunk(tag, data):
-                  return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
-              ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
-              return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw_data, 9)) + chunk(b"IEND", b"")
-
-          for s in (120, 180, 1024):
-              with open(f"Assets.xcassets/AppIcon.appiconset/icon_{s}.png", "wb") as f:
-                  f.write(make_png(s))
-          '
-
-      - name: Generate Xcode Project
-        run: xcodegen generate
-
-      - name: Build Unsigned App
-        run: |
-          xcodebuild \
-            -project PerfHUD.xcodeproj \
-            -scheme PerfHUD \
-            -configuration Release \
-            -sdk iphoneos \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            ENTITLEMENTS_REQUIRED=NO
-
-      - name: Package Unsigned IPA
-        run: |
-          mkdir -p Payload
-          cp -r build/Build/Products/Release-iphoneos/PerfHUD.app Payload/
-          zip -qry PerfHUD.ipa Payload
-
-      - name: Upload IPA Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Unsigned-PerfHUD-IPA
-          path: PerfHUD.ipa
+              font-
