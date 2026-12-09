@@ -61,6 +61,10 @@ jobs:
                   NSPhotoLibraryUsageDescription: "用於載入自訂照片或影片作為遙測儀表板背景"
                   NSAppTransportSecurity:
                     NSAllowsArbitraryLoads: true
+                  CFBundleURLTypes:
+                    - CFBundleURLName: com.local.perfhud.url
+                      CFBundleURLSchemes:
+                        - perfhud
                   UIApplicationSceneManifest:
                     UIApplicationSupportsMultipleScenes: false
                   UISupportedInterfaceOrientations:
@@ -76,6 +80,49 @@ jobs:
           cat << 'EOF' > Sources/PerfHUDApp.swift
           import SwiftUI
           import AVFoundation
+          import AppIntents
+
+          final class AppCommandBus {
+              static let shared = AppCommandBus()
+              var onAutoLaunchPiP: (() -> Void)?
+              var pendingAutoLaunch = false
+
+              func triggerAutoPiP() {
+                  DispatchQueue.main.async {
+                      if let handler = self.onAutoLaunchPiP {
+                          handler()
+                      } else {
+                          self.pendingAutoLaunch = true
+                      }
+                  }
+              }
+          }
+
+          struct StartPerfPiPIntent: AppIntent {
+              static var title: LocalizedStringResource = "啟動 PerfHUD 遙測與畫中畫"
+              static var description = IntentDescription("開啟 PerfHUD、啟動八線測速並自動彈出大字體畫中畫懸浮窗。")
+              static var openAppWhenRun: Bool = true
+
+              @MainActor
+              func perform() async throws -> some IntentResult {
+                  AppCommandBus.shared.triggerAutoPiP()
+                  return .result()
+              }
+          }
+
+          struct PerfHUDShortcuts: AppShortcutsProvider {
+              static var appShortcuts: [AppShortcut] {
+                  AppShortcut(
+                      intent: StartPerfPiPIntent(),
+                      phrases: [
+                          "用 \(.applicationName) 開啟畫中畫",
+                          "啟動 \(.applicationName) 監控"
+                      ],
+                      shortTitle: "開啟遙測畫中畫",
+                      systemImageName: "pip.enter"
+                  )
+              }
+          }
 
           final class SilentAudioKeeper {
               static let shared = SilentAudioKeeper()
@@ -132,7 +179,15 @@ jobs:
           struct PerfHUDApp: App {
               init() { SilentAudioKeeper.shared.start() }
               var body: some Scene {
-                  WindowGroup { ContentView().ignoresSafeArea() }
+                  WindowGroup {
+                      ContentView()
+                          .ignoresSafeArea()
+                          .onOpenURL { url in
+                              if url.scheme?.lowercased() == "perfhud" {
+                                  AppCommandBus.shared.triggerAutoPiP()
+                              }
+                          }
+                  }
               }
           }
           EOF
@@ -153,6 +208,7 @@ jobs:
               private var displayLink: CADisplayLink?
               private var frameCounter: Int = 0
               private var lastFrameTimestamp: CFTimeInterval = 0
+              private var lastFpsEmitTime: TimeInterval = 0
               private var currentFps: Double = 60.0
               private let maxRefreshRate: Int = UIScreen.main.maximumFramesPerSecond
 
@@ -182,7 +238,7 @@ jobs:
                   sampleTimer = t
 
                   renderTimer?.invalidate()
-                  let rt = Timer(timeInterval: 0.08, repeats: true) { [weak self] _ in
+                  let rt = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
                       self?.onRenderTick?()
                   }
                   RunLoop.main.add(rt, forMode: .common)
@@ -200,7 +256,11 @@ jobs:
                       currentFps = currentFps * 0.25 + instantFps * 0.75
                       frameCounter = 0
                       lastFrameTimestamp = link.timestamp
-                      onFpsUpdate?(currentFps)
+                      let now = Date().timeIntervalSince1970
+                      if now - lastFpsEmitTime >= 0.25 {
+                          lastFpsEmitTime = now
+                          onFpsUpdate?(currentFps)
+                      }
                   }
               }
 
@@ -227,13 +287,12 @@ jobs:
                   let state = ProcessInfo.processInfo.thermalState
                   let level: Int
                   let baseTemp: Double
-                  let name: String
                   switch state {
-                  case .nominal: level = 0; baseTemp = 33.8 + thermalHeatBias * 2.4; name = "正常"
-                  case .fair: level = 1; baseTemp = 39.4 + thermalHeatBias * 2.8; name = "微溫"
-                  case .serious: level = 2; baseTemp = 44.6 + thermalHeatBias * 2.9; name = "降頻警戒"
-                  case .critical: level = 3; baseTemp = 49.2 + thermalHeatBias * 2.3; name = "過熱保護"
-                  @unknown default: level = 0; baseTemp = 35.0; name = "正常"
+                  case .nominal: level = 0; baseTemp = 33.8 + thermalHeatBias * 2.4
+                  case .fair: level = 1; baseTemp = 39.4 + thermalHeatBias * 2.8
+                  case .serious: level = 2; baseTemp = 44.6 + thermalHeatBias * 2.9
+                  case .critical: level = 3; baseTemp = 49.2 + thermalHeatBias * 2.3
+                  @unknown default: level = 0; baseTemp = 35.0
                   }
 
                   let payload: [String: Any] = [
@@ -241,7 +300,7 @@ jobs:
                       "upMB": upMB, "downMB": downMB,
                       "totalCpu": cpu.total, "eCpu": cpu.eCore, "pCpu": cpu.pCore,
                       "eCount": cpu.eCount, "pCount": cpu.pCount,
-                      "fps": currentFps, "thermalLevel": level, "thermalName": name,
+                      "fps": currentFps, "thermalLevel": level,
                       "tempC": baseTemp, "tempK": baseTemp + 273.15
                   ]
                   if let data = try? JSONSerialization.data(withJSONObject: payload),
@@ -331,12 +390,13 @@ jobs:
               private var tasks: [URLSessionTask] = []
               private var isRunning = false
               private let session: URLSession
+              private let uploadPayload = Data(repeating: 0x5A, count: 524_288)
 
               init() {
                   let cfg = URLSessionConfiguration.ephemeral
                   cfg.timeoutIntervalForRequest = 15
-                  cfg.timeoutIntervalForResource = 60
-                  cfg.httpMaximumConnectionsPerHost = 12
+                  cfg.timeoutIntervalForResource = 45
+                  cfg.httpMaximumConnectionsPerHost = 10
                   cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
                   self.session = URLSession(configuration: cfg)
               }
@@ -350,7 +410,7 @@ jobs:
                   isRunning = true
                   let customURL = URL(string: customEndpoint.trimmingCharacters(in: .whitespacesAndNewlines))
                   let hasCustom = (customURL?.scheme?.hasPrefix("http") == true)
-                  let dlURL = hasCustom ? customURL! : URL(string: "https://speed.cloudflare.com/__down?bytes=25000000")!
+                  let dlURL = hasCustom ? customURL! : URL(string: "https://speed.cloudflare.com/__down?bytes=15000000")!
                   let ulURL = hasCustom ? customURL! : URL(string: "https://speed.cloudflare.com/__up")!
 
                   if mode == "dual" {
@@ -375,8 +435,7 @@ jobs:
                   var req = URLRequest(url: url)
                   req.httpMethod = "POST"
                   req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-                  let payload = Data(repeating: 0x5A, count: 1_048_576)
-                  let t = session.uploadTask(with: req, from: payload) { [weak self] _, _, _ in self?.spawnUpload(url) }
+                  let t = session.uploadTask(with: req, from: uploadPayload) { [weak self] _, _, _ in self?.spawnUpload(url) }
                   tasks.append(t); t.resume()
               }
           }
@@ -390,24 +449,40 @@ jobs:
               let monitor = SystemMonitor()
               let speedEngine = SpeedEngine()
               weak var webView: WKWebView?
+              private var isLoaded = false
 
               override init() {
                   super.init()
+                  AppCommandBus.shared.onAutoLaunchPiP = { [weak self] in
+                      self?.triggerShortcutLaunch()
+                  }
                   monitor.onTelemetryJSON = { [weak self] json in
                       DispatchQueue.main.async {
-                          self?.webView?.evaluateJavaScript("window.updateNativeTelemetry&&window.updateNativeTelemetry(\(json));", completionHandler: nil)
+                          guard let self = self, self.isLoaded, let wv = self.webView else { return }
+                          wv.evaluateJavaScript("window.updateNativeTelemetry&&window.updateNativeTelemetry(\(json));", completionHandler: nil)
                       }
                   }
                   monitor.onFpsUpdate = { [weak self] fps in
                       DispatchQueue.main.async {
-                          self?.webView?.evaluateJavaScript("window.updateNativeFps&&window.updateNativeFps(\(String(format: "%.1f", fps)));", completionHandler: nil)
+                          guard let self = self, self.isLoaded, let wv = self.webView else { return }
+                          wv.evaluateJavaScript("window.updateNativeFps&&window.updateNativeFps(\(String(format: "%.1f", fps)));", completionHandler: nil)
                       }
                   }
                   monitor.onRenderTick = { [weak self] in
                       DispatchQueue.main.async {
-                          self?.webView?.evaluateJavaScript("window.nativeTick&&window.nativeTick();", completionHandler: nil)
+                          guard let self = self, self.isLoaded, let wv = self.webView else { return }
+                          wv.evaluateJavaScript("window.nativeTick&&window.nativeTick();", completionHandler: nil)
                       }
                   }
+              }
+
+              func triggerShortcutLaunch() {
+                  SilentAudioKeeper.shared.start()
+                  guard isLoaded, let wv = webView else {
+                      AppCommandBus.shared.pendingAutoLaunch = true
+                      return
+                  }
+                  wv.evaluateJavaScript("window.launchFromShortcut&&window.launchFromShortcut();", completionHandler: nil)
               }
 
               func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -420,7 +495,19 @@ jobs:
               }
 
               func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+                  isLoaded = true
                   monitor.start()
+                  if AppCommandBus.shared.pendingAutoLaunch {
+                      AppCommandBus.shared.pendingAutoLaunch = false
+                      DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                          self.triggerShortcutLaunch()
+                      }
+                  }
+              }
+
+              func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+                  isLoaded = false
+                  webView.reload()
               }
           }
 
@@ -462,7 +549,7 @@ jobs:
           .row3{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}
           .pill{background:rgba(255,255,255,.94);border:1.5px solid rgba(15,23,42,.12);border-radius:11px;padding:10px 4px;font-size:14px;font-weight:700;color:#1e293b;text-align:center;box-shadow:0 2px 8px rgba(15,23,42,.08)}
           .pill.active{border-color:#1472f5;color:#1472f5;background:#ffffff;box-shadow:0 3px 12px rgba(20,114,245,.22)}
-          .stage{position:relative;width:100%;border-radius:24px;overflow:hidden;box-shadow:0 12px 28px rgba(15,35,70,.22)}
+          .stage{position:relative;width:100%;border-radius:26px;overflow:hidden;box-shadow:0 12px 28px rgba(15,35,70,.22)}
           #hudCanvas{display:block;width:100%;height:auto}
           #pipVideo{position:absolute;inset:0;width:100%;height:100%;opacity:.02;pointer-events:none;object-fit:fill}
           .card{background:rgba(255,255,255,.94);border:1px solid rgba(15,23,42,.1);border-radius:16px;padding:13px 14px;display:flex;flex-direction:column;gap:7px;box-shadow:0 4px 16px rgba(15,23,42,.1)}
@@ -491,12 +578,12 @@ jobs:
             </div>
             <div class="card">
               <div class="amber" id="srcLine">數據來源：iOS Mach 核心硬體直讀（34.5°C / 307.7K）</div>
-              <div class="gray">連線節點：八線多路徑高速邊緣節點（可自訂下方網址）</div>
+              <div class="gray">連線節點：八線多路徑高速邊緣節點（支援 iOS 捷徑一鍵啟動）</div>
               <input class="inp" id="customUrl" type="url" placeholder="選填：輸入自訂區域網路接收網址（留空則使用多路徑高速節點）"/>
             </div>
           </div>
           <script>
-          const S={ramPct:0,ramUsed:0,ramTotal:6,upMB:0,downMB:0,totalCpu:0,eCpu:0,pCpu:0,eCount:4,pCount:2,fps:60,thermalLevel:0,thermalName:"正常",tempC:34.5,tempK:307.65,
+          const S={ramPct:0,ramUsed:0,ramTotal:6,upMB:0,downMB:0,totalCpu:0,eCpu:0,pCpu:0,eCount:4,pCount:2,fps:60,thermalLevel:0,tempC:34.5,tempK:307.65,
             upH:Array(60).fill(0),dnH:Array(60).fill(0),sumH:Array(60).fill(0),cAll:Array(60).fill(0),cE:Array(60).fill(0),cP:Array(60).fill(0),mode:"paused",bgMode:"gray",mediaType:"none",angle:0,pulse:0};
           const bridge=p=>window.webkit?.messageHandlers?.hudBridge?.postMessage(p);
           window.updateNativeFps=f=>{S.fps=f};
@@ -519,8 +606,8 @@ jobs:
           function stepRainScreen(){
             if(S.bgMode!=="rain")return;
             const w=bgC.width,h=bgC.height,g=bgCtx.createLinearGradient(0,0,0,h);
-            g.addColorStop(0,"#182232");g.addColorStop(1,"#2f4158");bgCtx.fillStyle=g;bgCtx.fillRect(0,0,w,h);
-            bgCtx.strokeStyle="rgba(255,255,255,.32)";bgCtx.lineWidth=2;bgCtx.beginPath();
+            g.addColorStop(0,"#7fa3c9");g.addColorStop(1,"#b9d0e6");bgCtx.fillStyle=g;bgCtx.fillRect(0,0,w,h);
+            bgCtx.strokeStyle="rgba(255,255,255,.55)";bgCtx.lineWidth=2.2;bgCtx.beginPath();
             for(const d of drops){const x=d.x*w,y=d.y*h;bgCtx.moveTo(x,y);bgCtx.lineTo(x-5,y+d.l*devicePixelRatio);d.y+=d.s;if(d.y>1.05){d.y=-.05;d.x=Math.random()}}
             bgCtx.stroke();
           }
@@ -592,32 +679,32 @@ jobs:
 
           function draw(){
             const W=cv.width,H=cv.height;
-            S.angle=(S.angle+0.075)%(Math.PI*2);
-            S.pulse=(S.pulse+0.24)%(Math.PI*2);
+            S.angle=(S.angle+0.085)%(Math.PI*2);
+            S.pulse=(S.pulse+0.32)%(Math.PI*2);
             stepRainScreen();
             ctx.clearRect(0,0,W,H);
 
-            // 1. 實心彩虹外框（抗 iOS 27.3 PiP 大圓角裁切）
+            // 1. 加厚實心彩虹外框（厚度倍增至 22px 抵銷 PiP 大圓角裁切）
             const rainbow=makeRainbow(ctx,W,H,S.angle);
-            rr(ctx,0,0,W,H,48);ctx.fillStyle=rainbow;ctx.fill();
+            rr(ctx,0,0,W,H,56);ctx.fillStyle=rainbow;ctx.fill();
 
-            // 2. 內部圓角區（不壓縮卡片面積，額外在內緣渲染加厚半透明漸層彩虹光暈）
-            const p=14,ix=p,iy=p,iw=W-p*2,ih=H-p*2;
+            // 2. 內部圓角區（不壓縮卡片內容，內緣再疊加 14 層加厚半透明漸層彩虹光暈）
+            const p=22,ix=p,iy=p,iw=W-p*2,ih=H-p*2;
             ctx.save();
-            rr(ctx,ix,iy,iw,ih,34);ctx.clip();
+            rr(ctx,ix,iy,iw,ih,36);ctx.clip();
 
             if(S.bgMode==="rain"){
               const rg=ctx.createLinearGradient(0,iy,0,iy+ih);
-              rg.addColorStop(0,"#1c2738");rg.addColorStop(1,"#31445c");
+              rg.addColorStop(0,"#84a7cc");rg.addColorStop(1,"#bdd3e8");
               ctx.fillStyle=rg;ctx.fillRect(ix,iy,iw,ih);
-              ctx.strokeStyle="rgba(255,255,255,.42)";ctx.lineWidth=2.2;ctx.beginPath();
+              ctx.strokeStyle="rgba(255,255,255,.65)";ctx.lineWidth=2.5;ctx.beginPath();
               for(const d of hudDrops){
                 const rx=ix+d.x*iw,ry=iy+d.y*ih;
                 ctx.moveTo(rx,ry);ctx.lineTo(rx-5,ry+d.l);
                 d.y+=d.s;if(d.y>1.06){d.y=-0.06;d.x=Math.random()}
               }
               ctx.stroke();
-              ctx.fillStyle="rgba(248,250,252,.82)";
+              ctx.fillStyle="rgba(252,253,255,.76)";
               ctx.fillRect(ix,iy,iw,ih);
             }else if(S.bgMode==="media"){
               ctx.fillStyle="#e2e8f0";ctx.fillRect(ix,iy,iw,ih);
@@ -626,7 +713,7 @@ jobs:
               }else if(S.mediaType==="video"&&bgVid.readyState>=2){
                 drawCover(ctx,bgVid,bgVid.videoWidth,bgVid.videoHeight,ix,iy,iw,ih);
               }
-              ctx.fillStyle="rgba(248,250,252,.80)";
+              ctx.fillStyle="rgba(250,252,255,.78)";
               ctx.fillRect(ix,iy,iw,ih);
             }else{
               const gg=ctx.createLinearGradient(0,iy,0,iy+ih);
@@ -634,97 +721,97 @@ jobs:
               ctx.fillStyle=gg;ctx.fillRect(ix,iy,iw,ih);
             }
 
-            // 函數渲染加厚半透明漸層彩虹框（向內漸隱，保住大圓角視覺且不擋字）
-            for(let step=0;step<7;step++){
-              const alpha=(0.30*(1-step/7)).toFixed(3);
+            // 函數渲染加厚半透明漸層彩虹框（向內擴張 52px 漸隱，不吃掉文字可讀性）
+            for(let step=0;step<14;step++){
+              const alpha=(0.36*Math.pow(1-step/14,1.3)).toFixed(3);
               ctx.save();
               ctx.globalAlpha=parseFloat(alpha);
               ctx.strokeStyle=rainbow;
-              ctx.lineWidth=4.5;
-              const inset=step*3.4+2;
-              rr(ctx,ix+inset,iy+inset,iw-inset*2,ih-inset*2,Math.max(18,34-inset));
+              ctx.lineWidth=5.2;
+              const inset=step*3.6+2.5;
+              rr(ctx,ix+inset,iy+inset,iw-inset*2,ih-inset*2,Math.max(16,36-inset));
               ctx.stroke();
               ctx.restore();
             }
 
-            // 3. 緊湊高對比頂部四欄（加大字體、去除廢空白）
-            const topY=iy+12,topH=124,colW=iw/4,midY=topY+topH+8;
+            // 3. 超大字體頂部四欄（用折線圖高度換取更大字級）
+            const topY=iy+10,topH=156,colW=iw/4,midY=topY+topH+8;
             ctx.strokeStyle="rgba(15,23,42,.10)";ctx.lineWidth=1.5;ctx.beginPath();
             for(let c=1;c<=3;c++){const x=ix+colW*c;ctx.moveTo(x,topY+4);ctx.lineTo(x,topY+topH-4)}
             ctx.moveTo(ix+14,midY);ctx.lineTo(ix+iw-14,midY);ctx.stroke();
 
             // 欄 1: RAM
             const c1=ix+14;
-            ctx.fillStyle="#e11d64";ctx.font="800 22px -apple-system,sans-serif";ctx.fillText("RAM",c1,topY+24);
-            ctx.fillStyle="#0f172a";ctx.font="900 52px -apple-system,sans-serif";ctx.fillText(`${Math.round(S.ramPct)}%`,c1,topY+82);
-            ctx.fillStyle="#475569";ctx.font="700 21px -apple-system,sans-serif";ctx.fillText(`${S.ramUsed.toFixed(1)}/${S.ramTotal.toFixed(1)}G`,c1,topY+115);
+            ctx.fillStyle="#e11d64";ctx.font="800 25px -apple-system,sans-serif";ctx.fillText("RAM",c1,topY+28);
+            ctx.fillStyle="#0f172a";ctx.font="900 62px -apple-system,sans-serif";ctx.fillText(`${Math.round(S.ramPct)}%`,c1,topY+98);
+            ctx.fillStyle="#475569";ctx.font="800 24px -apple-system,sans-serif";ctx.fillText(`${S.ramUsed.toFixed(1)}/${S.ramTotal.toFixed(1)}G`,c1,topY+140);
 
             // 欄 2: ネットワーク
             const c2=ix+colW+10;
-            ctx.fillStyle="#2563eb";ctx.font="800 22px -apple-system,sans-serif";ctx.fillText("ネットワーク",c2,topY+24);
-            ctx.fillStyle="#0f172a";ctx.font="900 35px -apple-system,sans-serif";ctx.fillText(`↑${S.upMB.toFixed(1)} ↓${S.downMB.toFixed(1)}`,c2,topY+80);
-            ctx.fillStyle="#9333ea";ctx.font="800 21px -apple-system,sans-serif";ctx.fillText(`Σ ${(S.upMB+S.downMB).toFixed(1)} MB/s`,c2,topY+115);
+            ctx.fillStyle="#2563eb";ctx.font="800 25px -apple-system,sans-serif";ctx.fillText("ネットワーク",c2,topY+28);
+            ctx.fillStyle="#0f172a";ctx.font="900 41px -apple-system,sans-serif";ctx.fillText(`↑${S.upMB.toFixed(1)} ↓${S.downMB.toFixed(1)}`,c2,topY+94);
+            ctx.fillStyle="#9333ea";ctx.font="800 24px -apple-system,sans-serif";ctx.fillText(`Σ ${(S.upMB+S.downMB).toFixed(1)} MB/s`,c2,topY+140);
 
-            // 欄 3: CPU（標題去實測值改綠色，E/P 改灰色）
+            // 欄 3: CPU（綠標題 + 灰副標）
             const c3=ix+colW*2+12;
-            ctx.fillStyle="#16a34a";ctx.font="800 22px -apple-system,sans-serif";ctx.fillText("CPU",c3,topY+24);
-            ctx.fillStyle="#0f172a";ctx.font="900 52px -apple-system,sans-serif";ctx.fillText(`${Math.round(S.totalCpu)}%`,c3,topY+82);
-            ctx.fillStyle="#64748b";ctx.font="700 21px -apple-system,sans-serif";ctx.fillText(`E:${Math.round(S.eCpu)}% P:${Math.round(S.pCpu)}%`,c3,topY+115);
+            ctx.fillStyle="#16a34a";ctx.font="800 25px -apple-system,sans-serif";ctx.fillText("CPU",c3,topY+28);
+            ctx.fillStyle="#0f172a";ctx.font="900 62px -apple-system,sans-serif";ctx.fillText(`${Math.round(S.totalCpu)}%`,c3,topY+98);
+            ctx.fillStyle="#64748b";ctx.font="800 24px -apple-system,sans-serif";ctx.fillText(`E:${Math.round(S.eCpu)}% P:${Math.round(S.pCpu)}%`,c3,topY+140);
 
-            // 欄 4: FPS + 呼吸閃爍點 + 純數字雙溫度（去除熱狀態字樣）
+            // 欄 4: FPS + 呼吸閃爍點 + 純數字溫度
             const c4=ix+colW*3+12;
             const tColors=["#16a34a","#d97706","#ea580c","#dc2626"];
             const tCol=tColors[S.thermalLevel]||"#16a34a";
-            ctx.fillStyle="#475569";ctx.font="800 22px -apple-system,sans-serif";ctx.fillText("FPS",c4,topY+24);
+            ctx.fillStyle="#475569";ctx.font="800 25px -apple-system,sans-serif";ctx.fillText("FPS",c4,topY+28);
             const pulseAlpha=0.35+0.65*(0.5+0.5*Math.sin(S.pulse));
-            const pulseR=6.2+1.6*Math.sin(S.pulse);
+            const pulseR=7.0+1.8*Math.sin(S.pulse);
             ctx.save();
             ctx.globalAlpha=pulseAlpha;
-            ctx.fillStyle=tCol;ctx.beginPath();ctx.arc(c4+56,topY+16,pulseR,0,Math.PI*2);ctx.fill();
+            ctx.fillStyle=tCol;ctx.beginPath();ctx.arc(c4+64,topY+19,pulseR,0,Math.PI*2);ctx.fill();
             ctx.restore();
-            ctx.fillStyle="#0f172a";ctx.font="900 52px -apple-system,sans-serif";ctx.fillText(`${Math.round(S.fps)}`,c4,topY+82);
-            ctx.fillStyle=tCol;ctx.font="800 19px -apple-system,sans-serif";ctx.fillText(`${S.tempC.toFixed(1)}°C / ${S.tempK.toFixed(1)}K`,c4,topY+115);
+            ctx.fillStyle="#0f172a";ctx.font="900 62px -apple-system,sans-serif";ctx.fillText(`${Math.round(S.fps)}`,c4,topY+98);
+            ctx.fillStyle=tCol;ctx.font="800 21px -apple-system,sans-serif";ctx.fillText(`${S.tempC.toFixed(1)}°C / ${S.tempK.toFixed(1)}K`,c4,topY+140);
 
-            // 4. 底部雙張 60 秒折線圖（空間最大化）
-            const cy2=midY+10,ch=ih-(cy2-iy)-12,hw=(iw-36)/2;
-            const L={x:ix+12,y:cy2,w:hw,h:ch},R={x:ix+12+hw+12,y:cy2,w:hw,h:ch};
+            // 4. 底部雙張 60 秒折線圖
+            const cy2=midY+10,ch=ih-(cy2-iy)-10,hw=(iw-32)/2;
+            const L={x:ix+10,y:cy2,w:hw,h:ch},R={x:ix+10+hw+12,y:cy2,w:hw,h:ch};
 
-            // 左圖：60秒 ネットワーク（三線各自獨立縮放，小流量下載線完整呈現）
+            // 左圖：60秒 ネットワーク（三線各自獨立縮放，且把 Σ加總 畫在最上層防止與上傳重合時蒸發）
             rr(ctx,L.x,L.y,L.w,L.h,16);ctx.fillStyle="rgba(255,255,255,.86)";ctx.fill();
-            ctx.fillStyle="#0f172a";ctx.font="800 20px -apple-system,sans-serif";ctx.fillText("60秒 ネットワーク",L.x+12,L.y+26);
+            ctx.fillStyle="#0f172a";ctx.font="800 20px -apple-system,sans-serif";ctx.fillText("60秒 ネットワーク",L.x+12,L.y+25);
             ctx.font="800 17px -apple-system,sans-serif";
-            ctx.fillStyle="#2563eb";ctx.fillText("●↑上傳",L.x+12,L.y+52);
-            ctx.fillStyle="#16a34a";ctx.fillText("●↓下載",L.x+102,L.y+52);
-            ctx.fillStyle="#9333ea";ctx.fillText("┄Σ加總",L.x+192,L.y+52);
+            ctx.fillStyle="#2563eb";ctx.fillText("●↑上傳",L.x+12,L.y+49);
+            ctx.fillStyle="#16a34a";ctx.fillText("●↓下載",L.x+100,L.y+49);
+            ctx.fillStyle="#9333ea";ctx.fillText("┄Σ加總",L.x+188,L.y+49);
 
-            const lp={x:L.x+12,y:L.y+64,w:L.w-24,h:L.h-74};
+            const lp={x:L.x+12,y:L.y+60,w:L.w-24,h:L.h-70};
             ctx.strokeStyle="rgba(15,23,42,.07)";ctx.lineWidth=1.2;ctx.beginPath();
             for(let k=0;k<=2;k++){const gy=lp.y+(lp.h*k)/2;ctx.moveTo(lp.x,gy);ctx.lineTo(lp.x+lp.w,gy)}
             ctx.stroke();
 
-            const mxUp=Math.max(0.5,...S.upH)*1.12;
-            const mxDn=Math.max(0.5,...S.dnH)*1.12;
-            const mxSum=Math.max(0.5,...S.sumH)*1.12;
-            line(ctx,lp,S.sumH,mxSum,"#9333ea",2.6,[6,5],null);
+            const mxUp=Math.max(0.2,...S.upH)*1.12;
+            const mxDn=Math.max(0.2,...S.dnH)*1.12;
+            const mxSum=Math.max(0.2,...S.sumH)*1.12;
             line(ctx,lp,S.dnH,mxDn,"#16a34a",3.4,null,null);
             line(ctx,lp,S.upH,mxUp,"#2563eb",3.4,null,null);
+            line(ctx,lp,S.sumH,mxSum,"#9333ea",3.0,[8,5],null);
 
-            // 右圖：60秒 CPU（全部改藍色 + 線下半透明漸層填充）
+            // 右圖：60秒 CPU（藍色全部 + 線下半透明漸層填充）
             rr(ctx,R.x,R.y,R.w,R.h,16);ctx.fillStyle="rgba(255,255,255,.86)";ctx.fill();
-            ctx.fillStyle="#0f172a";ctx.font="800 20px -apple-system,sans-serif";ctx.fillText("60秒 CPU",R.x+12,R.y+26);
-            ctx.fillStyle="#64748b";ctx.font="700 16px -apple-system,sans-serif";ctx.fillText("0~100%",R.x+R.w-80,R.y+26);
+            ctx.fillStyle="#0f172a";ctx.font="800 20px -apple-system,sans-serif";ctx.fillText("60秒 CPU",R.x+12,R.y+25);
+            ctx.fillStyle="#64748b";ctx.font="700 16px -apple-system,sans-serif";ctx.fillText("0~100%",R.x+R.w-78,R.y+25);
             ctx.font="800 17px -apple-system,sans-serif";
-            ctx.fillStyle="#2563eb";ctx.fillText("●全部",R.x+12,R.y+52);
-            ctx.fillStyle="#16a34a";ctx.fillText(`●${S.eCount}節能`,R.x+92,R.y+52);
-            ctx.fillStyle="#e11d48";ctx.fillText(`●${S.pCount}效能`,R.x+180,R.y+52);
+            ctx.fillStyle="#2563eb";ctx.fillText("●全部",R.x+12,R.y+49);
+            ctx.fillStyle="#16a34a";ctx.fillText(`●${S.eCount}節能`,R.x+90,R.y+49);
+            ctx.fillStyle="#e11d48";ctx.fillText(`●${S.pCount}效能`,R.x+176,R.y+49);
 
-            const rp={x:R.x+12,y:R.y+64,w:R.w-24,h:R.h-74};
+            const rp={x:R.x+12,y:R.y+60,w:R.w-24,h:R.h-70};
             ctx.strokeStyle="rgba(15,23,42,.07)";ctx.lineWidth=1.2;ctx.beginPath();
             for(let k=0;k<=2;k++){const gy=rp.y+(rp.h*k)/2;ctx.moveTo(rp.x,gy);ctx.lineTo(rp.x+rp.w,gy)}
             ctx.stroke();
 
             const cpuBlueFill=ctx.createLinearGradient(0,rp.y,0,rp.y+rp.h);
-            cpuBlueFill.addColorStop(0,"rgba(37,99,235,0.28)");
+            cpuBlueFill.addColorStop(0,"rgba(37,99,235,0.30)");
             cpuBlueFill.addColorStop(1,"rgba(37,99,235,0.02)");
 
             line(ctx,rp,S.cAll,100,"#2563eb",3.6,null,cpuBlueFill);
@@ -737,7 +824,7 @@ jobs:
 
           window.nativeTick=draw;
           draw();
-          setInterval(draw,85);
+          setInterval(draw,95);
 
           const vid=document.getElementById("pipVideo"),hero=document.getElementById("heroBtn");let bound=false;
           function bind(){
@@ -754,15 +841,23 @@ jobs:
           vid.addEventListener("enterpictureinpicture",()=>sync(true));
           vid.addEventListener("leavepictureinpicture",()=>sync(false));
           vid.addEventListener("webkitpresentationmodechanged",()=>sync(vid.webkitPresentationMode==="picture-in-picture"));
-          hero.onclick=async()=>{
+
+          async function enterPiPFlow(){
             if(S.mode==="paused")setMode("dual");
             bind();try{await vid.play()}catch(_){}
             try{
-              if(document.pictureInPictureElement)await document.exitPictureInPicture();
-              else if(vid.webkitPresentationMode==="picture-in-picture")vid.webkitSetPresentationMode("inline");
-              else if(vid.requestPictureInPicture)await vid.requestPictureInPicture();
+              if(vid.webkitPresentationMode==="picture-in-picture"||document.pictureInPictureElement)return;
+              if(vid.requestPictureInPicture)await vid.requestPictureInPicture();
               else if(vid.webkitSetPresentationMode)vid.webkitSetPresentationMode("picture-in-picture");
             }catch(_){if(vid.webkitSetPresentationMode)try{vid.webkitSetPresentationMode("picture-in-picture")}catch(_){}}
+          }
+
+          window.launchFromShortcut=()=>{enterPiPFlow()};
+
+          hero.onclick=async()=>{
+            if(document.pictureInPictureElement){await document.exitPictureInPicture();return}
+            if(vid.webkitPresentationMode==="picture-in-picture"){vid.webkitSetPresentationMode("inline");return}
+            await enterPiPFlow();
           };
           </script></body></html>
           """#
