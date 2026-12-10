@@ -33,6 +33,7 @@ jobs:
               platform: iOS
               sources:
                 - path: Sources
+                - path: Resources
                 - path: Assets.xcassets
               settings:
                 base:
@@ -42,6 +43,7 @@ jobs:
                   SWIFT_VERSION: "5.0"
                   TARGETED_DEVICE_FAMILY: "1,2"
                   ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+                  ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
                   CODE_SIGNING_ALLOWED: NO
                   CODE_SIGNING_REQUIRED: NO
               info:
@@ -54,6 +56,11 @@ jobs:
                   CFBundleVersion: "1"
                   CFBundleExecutable: $(EXECUTABLE_NAME)
                   CFBundlePackageType: APPL
+                  CFBundleDevelopmentRegion: zh-Hant
+                  CFBundleLocalizations:
+                    - zh-Hant
+                    - en
+                    - ja
                   LSRequiresIPhoneOS: true
                   UILaunchScreen: {}
                   UIBackgroundModes:
@@ -71,6 +78,39 @@ jobs:
                     - UIInterfaceOrientationPortrait
                     - UIInterfaceOrientationLandscapeLeft
                     - UIInterfaceOrientationLandscapeRight
+          EOF
+
+      - name: Write Localization Catalog
+        run: |
+          mkdir -p Resources
+          cat << 'EOF' > Resources/Localizable.xcstrings
+          {
+            "sourceLanguage" : "zh-Hant",
+            "strings" : {
+              "開始懸浮監控" : {
+                "localizations" : {
+                  "en" : { "stringUnit" : { "state" : "translated", "value" : "Start Floating Monitor" } },
+                  "ja" : { "stringUnit" : { "state" : "translated", "value" : "フローティング監視を開始" } },
+                  "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "開始懸浮監控" } }
+                }
+              },
+              "生成監控pip視窗" : {
+                "localizations" : {
+                  "en" : { "stringUnit" : { "state" : "translated", "value" : "Generate monitoring PiP window" } },
+                  "ja" : { "stringUnit" : { "state" : "translated", "value" : "監視PiPウィンドウを生成" } },
+                  "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "生成監控pip視窗" } }
+                }
+              },
+              "啟動 %@ 懸浮監控" : {
+                "localizations" : {
+                  "en" : { "stringUnit" : { "state" : "translated", "value" : "Start %@ floating monitor" } },
+                  "ja" : { "stringUnit" : { "state" : "translated", "value" : "%@ のフローティング監視を開始" } },
+                  "zh-Hant" : { "stringUnit" : { "state" : "translated", "value" : "啟動 %@ 懸浮監控" } }
+                }
+              }
+            },
+            "version" : "1.0"
+          }
           EOF
 
       - name: Write Swift Sources
@@ -99,8 +139,8 @@ jobs:
           }
 
           struct StartPerfPiPIntent: AppIntent {
-              static var title: LocalizedStringResource = "啟動 PerfHUD 遙測與畫中畫"
-              static var description = IntentDescription("開啟 PerfHUD、啟動八線測速並自動彈出大字體畫中畫懸浮窗。")
+              static var title: LocalizedStringResource = "開始懸浮監控"
+              static var description = IntentDescription("生成監控pip視窗")
               static var openAppWhenRun: Bool = true
 
               @MainActor
@@ -115,10 +155,9 @@ jobs:
                   AppShortcut(
                       intent: StartPerfPiPIntent(),
                       phrases: [
-                          "用 \(.applicationName) 開啟畫中畫",
-                          "啟動 \(.applicationName) 監控"
+                          "啟動 \(.applicationName) 懸浮監控"
                       ],
-                      shortTitle: "開啟遙測畫中畫",
+                      shortTitle: "開始懸浮監控",
                       systemImageName: "pip.enter"
                   )
               }
@@ -238,7 +277,7 @@ jobs:
                   sampleTimer = t
 
                   renderTimer?.invalidate()
-                  let rt = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+                  let rt = Timer(timeInterval: 0.075, repeats: true) { [weak self] _ in
                       self?.onRenderTick?()
                   }
                   RunLoop.main.add(rt, forMode: .common)
@@ -542,17 +581,17 @@ jobs:
           *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
           html,body{margin:0;padding:0;width:100vw;min-height:100vh;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","PingFang TC",sans-serif;background:linear-gradient(180deg,#eef2f7 0%,#dde4ee 100%);color:#1c2430;overflow-x:hidden}
           #bgCanvas,#bgImage,#bgVideo{position:fixed;top:0;left:0;width:100vw;height:100vh;object-fit:cover;z-index:0;pointer-events:none;display:none}
-          .wrap{position:relative;z-index:1;max-width:560px;margin:0 auto;padding:54px 12px 28px;display:flex;flex-direction:column;gap:10px}
+          .wrap{position:relative;z-index:1;max-width:560px;margin:0 auto;padding:52px 12px 28px;display:flex;flex-direction:column;gap:9px}
           .hero-btn{width:100%;border:none;border-radius:999px;padding:15px 18px;font-size:16px;font-weight:800;color:#fff;background:linear-gradient(90deg,#f42874 0%,#1478fa 100%);box-shadow:0 6px 18px rgba(20,120,250,.32)}
           .hero-btn:active{transform:scale(.985)}
           .row4{display:grid;grid-template-columns:repeat(4,1fr);gap:7px}
           .row3{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}
-          .pill{background:rgba(255,255,255,.94);border:1.5px solid rgba(15,23,42,.12);border-radius:11px;padding:10px 4px;font-size:14px;font-weight:700;color:#1e293b;text-align:center;box-shadow:0 2px 8px rgba(15,23,42,.08)}
+          .pill{background:rgba(255,255,255,.94);border:1.5px solid rgba(15,23,42,.12);border-radius:11px;padding:9px 4px;font-size:14px;font-weight:700;color:#1e293b;text-align:center;box-shadow:0 2px 8px rgba(15,23,42,.08)}
           .pill.active{border-color:#1472f5;color:#1472f5;background:#ffffff;box-shadow:0 3px 12px rgba(20,114,245,.22)}
-          .stage{position:relative;width:100%;border-radius:26px;overflow:hidden;box-shadow:0 12px 28px rgba(15,35,70,.22)}
+          .stage{position:relative;width:100%;border-radius:36px;overflow:hidden;box-shadow:0 12px 28px rgba(15,35,70,.22)}
           #hudCanvas{display:block;width:100%;height:auto}
           #pipVideo{position:absolute;inset:0;width:100%;height:100%;opacity:.02;pointer-events:none;object-fit:fill}
-          .card{background:rgba(255,255,255,.94);border:1px solid rgba(15,23,42,.1);border-radius:16px;padding:13px 14px;display:flex;flex-direction:column;gap:7px;box-shadow:0 4px 16px rgba(15,23,42,.1)}
+          .card{background:rgba(255,255,255,.92);border:1px solid rgba(15,23,42,.1);border-radius:16px;padding:12px 14px;display:flex;flex-direction:column;gap:6px;box-shadow:0 4px 16px rgba(15,23,42,.1)}
           .amber{font-size:13px;font-weight:700;color:#a65814}
           .gray{font-size:13px;font-weight:600;color:#475569}
           .inp{width:100%;border:1px solid rgba(15,23,42,.18);border-radius:9px;padding:10px 12px;font-size:13px;background:#fff;color:#111827;outline:none}
@@ -560,31 +599,106 @@ jobs:
           <canvas id="bgCanvas"></canvas><img id="bgImage" alt=""/><video id="bgVideo" playsinline webkit-playsinline muted loop autoplay></video>
           <input type="file" id="picker" accept="image/*,video/*" style="display:none"/>
           <div class="wrap">
-            <button class="hero-btn" id="heroBtn">點此啟動八線測速 + 彈出大字體畫中畫</button>
+            <button class="hero-btn" id="heroBtn"></button>
             <div class="row4" id="modeRow">
-              <button class="pill" data-mode="dual">雙向全開</button>
-              <button class="pill" data-mode="upload">僅上傳</button>
-              <button class="pill" data-mode="download">僅下載</button>
-              <button class="pill active" data-mode="paused">暫停測速</button>
+              <button class="pill" data-mode="dual"></button>
+              <button class="pill" data-mode="upload"></button>
+              <button class="pill" data-mode="download"></button>
+              <button class="pill active" data-mode="paused"></button>
             </div>
             <div class="row3" id="bgRow">
-              <button class="pill active" data-bg="gray">漸層灰背景</button>
-              <button class="pill" data-bg="rain">動態雨景</button>
-              <button class="pill" data-bg="media">載入照片/影片</button>
+              <button class="pill active" data-bg="gray"></button>
+              <button class="pill" data-bg="rain"></button>
+              <button class="pill" data-bg="media"></button>
+            </div>
+            <div class="row3" id="langRow">
+              <button class="pill active" data-lang="zh-Hant">繁體中文</button>
+              <button class="pill" data-lang="en-US">English (US)</button>
+              <button class="pill" data-lang="ja">日本語</button>
             </div>
             <div class="stage">
               <canvas id="hudCanvas" width="960" height="540"></canvas>
               <video id="pipVideo" playsinline webkit-playsinline muted autoplay></video>
             </div>
             <div class="card">
-              <div class="amber" id="srcLine">數據來源：iOS Mach 核心硬體直讀（34.5°C / 307.7K）</div>
-              <div class="gray">連線節點：八線多路徑高速邊緣節點（支援 iOS 捷徑一鍵啟動）</div>
-              <input class="inp" id="customUrl" type="url" placeholder="選填：輸入自訂區域網路接收網址（留空則使用多路徑高速節點）"/>
+              <div class="amber" id="srcLine"></div>
+              <div class="gray" id="nodeLine"></div>
+              <input class="inp" id="customUrl" type="url"/>
             </div>
           </div>
           <script>
+          const I18N={
+            "zh-Hant":{
+              heroIdle:"點此啟動八線測速 + 彈出大字體畫中畫",
+              heroActive:"八線測速運行中 • 點擊收回大字體畫中畫",
+              dual:"雙向全開",upload:"僅上傳",download:"僅下載",paused:"暫停測速",
+              bgGray:"漸層灰背景",bgRain:"動態雨景",bgMedia:"載入照片/影片",
+              srcPrefix:"數據來源：iOS Mach 核心硬體直讀",
+              nodeText:"連線節點：八線多路徑高速邊緣節點（捷徑：開始懸浮監控）",
+              urlPh:"選填：輸入自訂區域網路接收網址（留空則使用多路徑高速節點）",
+              netTitle:"ネットワーク",
+              netChart:"60秒 ネットワーク",upLeg:"●↑上傳",dnLeg:"●↓下載",sumLeg:"┄Σ加總",
+              cpuChart:"60秒 CPU",allLeg:"●全部",eLeg:"節能",pLeg:"效能"
+            },
+            "en-US":{
+              heroIdle:"Start 8-Thread Test + Launch Large-Font PiP",
+              heroActive:"8-Thread Running • Tap to Close PiP",
+              dual:"Dual Full",upload:"Upload Only",download:"Download Only",paused:"Pause Test",
+              bgGray:"Gradient Gray",bgRain:"Dynamic Rain",bgMedia:"Load Photo/Video",
+              srcPrefix:"Source: iOS Mach Kernel Hardware Telemetry",
+              nodeText:"Nodes: 8-Thread Edge Nodes (Shortcut: Start Floating Monitor)",
+              urlPh:"Optional: Custom LAN endpoint URL (leave blank for edge nodes)",
+              netTitle:"Network",
+              netChart:"60s Network",upLeg:"●↑Up",dnLeg:"●↓Down",sumLeg:"┄ΣSum",
+              cpuChart:"60s CPU",allLeg:"●All",eLeg:"E-Core",pLeg:"P-Core"
+            },
+            "ja":{
+              heroIdle:"8スレッド速度計測 + 大文字PiPを起動",
+              heroActive:"8スレッド計測中 • タップしてPiPを閉じる",
+              dual:"双方向全開",upload:"上りのみ",download:"下りのみ",paused:"計測一時停止",
+              bgGray:"グラデグレー",bgRain:"動的雨景色",bgMedia:"写真/動画を読込",
+              srcPrefix:"データ元：iOS Mach カーネル直接読み取り",
+              nodeText:"接続先：8スレッド高速エッジ（ショートカット：フローティング監視を開始）",
+              urlPh:"任意：カスタムLAN受信URLを入力（空欄で高速エッジを使用）",
+              netTitle:"ネットワーク",
+              netChart:"60秒 ネットワーク",upLeg:"●↑上り",dnLeg:"●↓下り",sumLeg:"┄Σ合計",
+              cpuChart:"60秒 CPU",allLeg:"●全体",eLeg:"省電力",pLeg:"高性能"
+            }
+          };
+
           const S={ramPct:0,ramUsed:0,ramTotal:6,upMB:0,downMB:0,totalCpu:0,eCpu:0,pCpu:0,eCount:4,pCount:2,fps:60,thermalLevel:0,tempC:34.5,tempK:307.65,
-            upH:Array(60).fill(0),dnH:Array(60).fill(0),sumH:Array(60).fill(0),cAll:Array(60).fill(0),cE:Array(60).fill(0),cP:Array(60).fill(0),mode:"paused",bgMode:"gray",mediaType:"none",angle:0,pulse:0};
+            upH:Array(60).fill(0),dnH:Array(60).fill(0),sumH:Array(60).fill(0),cAll:Array(60).fill(0),cE:Array(60).fill(0),cP:Array(60).fill(0),
+            mode:"paused",bgMode:"gray",mediaType:"none",lang:"zh-Hant",pipActive:false,angle:0,pulse:0};
+
+          function detectLang(){
+            const nl=(navigator.language||"").toLowerCase();
+            if(nl.startsWith("ja"))return "ja";
+            if(nl.startsWith("en"))return "en-US";
+            return "zh-Hant";
+          }
+
+          function applyLang(l){
+            S.lang=I18N[l]?l:"zh-Hant";
+            const t=I18N[S.lang];
+            document.getElementById("langRow").querySelectorAll(".pill").forEach(b=>b.classList.toggle("active",b.dataset.lang===S.lang));
+            document.getElementById("heroBtn").textContent=S.pipActive?t.heroActive:t.heroIdle;
+            document.querySelector('[data-mode="dual"]').textContent=t.dual;
+            document.querySelector('[data-mode="upload"]').textContent=t.upload;
+            document.querySelector('[data-mode="download"]').textContent=t.download;
+            document.querySelector('[data-mode="paused"]').textContent=t.paused;
+            document.querySelector('[data-bg="gray"]').textContent=t.bgGray;
+            document.querySelector('[data-bg="rain"]').textContent=t.bgRain;
+            document.querySelector('[data-bg="media"]').textContent=t.bgMedia;
+            document.getElementById("nodeLine").textContent=t.nodeText;
+            document.getElementById("customUrl").placeholder=t.urlPh;
+            document.getElementById("srcLine").textContent=`${t.srcPrefix}（${S.tempC.toFixed(1)}°C / ${S.tempK.toFixed(1)}K）`;
+          }
+
+          document.getElementById("langRow").onclick=e=>{
+            const b=e.target.closest(".pill");
+            if(b)applyLang(b.dataset.lang);
+          };
+
           const bridge=p=>window.webkit?.messageHandlers?.hudBridge?.postMessage(p);
           window.updateNativeFps=f=>{S.fps=f};
           window.updateNativeTelemetry=d=>{
@@ -592,22 +706,24 @@ jobs:
             const sum=S.upMB+S.downMB;
             S.upH.push(S.upMB);S.upH.shift();S.dnH.push(S.downMB);S.dnH.shift();S.sumH.push(sum);S.sumH.shift();
             S.cAll.push(S.totalCpu);S.cAll.shift();S.cE.push(S.eCpu);S.cE.shift();S.cP.push(S.pCpu);S.cP.shift();
-            document.getElementById("srcLine").textContent=`數據來源：iOS Mach 核心硬體直讀（${S.tempC.toFixed(1)}°C / ${S.tempK.toFixed(1)}K）`;
+            const t=I18N[S.lang];
+            document.getElementById("srcLine").textContent=`${t.srcPrefix}（${S.tempC.toFixed(1)}°C / ${S.tempK.toFixed(1)}K）`;
           };
+
           const modeRow=document.getElementById("modeRow"),urlInp=document.getElementById("customUrl");
           function setMode(m){S.mode=m;modeRow.querySelectorAll(".pill").forEach(b=>b.classList.toggle("active",b.dataset.mode===m));bridge({action:"setMode",mode:m,url:urlInp.value.trim()})}
           modeRow.onclick=e=>{const b=e.target.closest(".pill");if(b)setMode(b.dataset.mode)};
 
           const bgRow=document.getElementById("bgRow"),bgC=document.getElementById("bgCanvas"),bgCtx=bgC.getContext("2d"),bgImg=document.getElementById("bgImage"),bgVid=document.getElementById("bgVideo"),picker=document.getElementById("picker");
           const drops=Array.from({length:85},()=>({x:Math.random(),y:Math.random(),l:16+Math.random()*20,s:.015+Math.random()*.018}));
-          const hudDrops=Array.from({length:48},()=>({x:Math.random(),y:Math.random(),l:18+Math.random()*22,s:.018+Math.random()*.022}));
+          const hudDrops=Array.from({length:52},()=>({x:Math.random(),y:Math.random(),l:18+Math.random()*22,s:.018+Math.random()*.022}));
           const resizeBg=()=>{bgC.width=innerWidth*devicePixelRatio;bgC.height=innerHeight*devicePixelRatio};addEventListener("resize",resizeBg);resizeBg();
 
           function stepRainScreen(){
             if(S.bgMode!=="rain")return;
             const w=bgC.width,h=bgC.height,g=bgCtx.createLinearGradient(0,0,0,h);
-            g.addColorStop(0,"#7fa3c9");g.addColorStop(1,"#b9d0e6");bgCtx.fillStyle=g;bgCtx.fillRect(0,0,w,h);
-            bgCtx.strokeStyle="rgba(255,255,255,.55)";bgCtx.lineWidth=2.2;bgCtx.beginPath();
+            g.addColorStop(0,"#87abd0");g.addColorStop(1,"#c1d7ec");bgCtx.fillStyle=g;bgCtx.fillRect(0,0,w,h);
+            bgCtx.strokeStyle="rgba(255,255,255,.58)";bgCtx.lineWidth=2.2;bgCtx.beginPath();
             for(const d of drops){const x=d.x*w,y=d.y*h;bgCtx.moveTo(x,y);bgCtx.lineTo(x-5,y+d.l*devicePixelRatio);d.y+=d.s;if(d.y>1.05){d.y=-.05;d.x=Math.random()}}
             bgCtx.stroke();
           }
@@ -632,7 +748,12 @@ jobs:
           };
 
           const cv=document.getElementById("hudCanvas"),ctx=cv.getContext("2d");
+          // 離屏畫布專門產生無分層、高斯滑順漸隱的半透明彩虹光暈
+          const glowC=document.createElement("canvas");
+          glowC.width=960;glowC.height=540;
+          const gCtx=glowC.getContext("2d");
           let videoTrack=null;
+
           function rr(c,x,y,w,h,r){c.beginPath();c.moveTo(x+r,y);c.arcTo(x+w,y,x+w,y+h,r);c.arcTo(x+w,y+h,x,y+h,r);c.arcTo(x,y+h,x,y,r);c.arcTo(x,y,x+w,y,r);c.closePath()}
           function drawCover(c,el,sw,sh,dx,dy,dw,dh){
             if(!sw||!sh)return;
@@ -679,113 +800,131 @@ jobs:
 
           function draw(){
             const W=cv.width,H=cv.height;
-            S.angle=(S.angle+0.085)%(Math.PI*2);
-            S.pulse=(S.pulse+0.32)%(Math.PI*2);
+            const t=I18N[S.lang];
+            S.angle=(S.angle+0.13)%(Math.PI*2);
+            S.pulse=(S.pulse+0.34)%(Math.PI*2);
+
+            // 保持背景影片在離開視窗進入背景 PiP 時持續喚醒解碼，防止凍結
+            if(S.bgMode==="media"&&S.mediaType==="video"&&bgVid.paused){
+              bgVid.play().catch(()=>{});
+            }
             stepRainScreen();
             ctx.clearRect(0,0,W,H);
 
-            // 1. 加厚實心彩虹外框（厚度倍增至 22px 抵銷 PiP 大圓角裁切）
+            // 1. 大圓角加厚半透明外圈彩虹框（圓角半徑提升至 76px 徹底抵銷 iOS 27.3 PiP 大圓角裁切）
             const rainbow=makeRainbow(ctx,W,H,S.angle);
-            rr(ctx,0,0,W,H,56);ctx.fillStyle=rainbow;ctx.fill();
-
-            // 2. 內部圓角區（不壓縮卡片內容，內緣再疊加 14 層加厚半透明漸層彩虹光暈）
-            const p=22,ix=p,iy=p,iw=W-p*2,ih=H-p*2;
             ctx.save();
-            rr(ctx,ix,iy,iw,ih,36);ctx.clip();
+            rr(ctx,0,0,W,H,76);
+            ctx.fillStyle=rainbow;
+            ctx.globalAlpha=0.88;
+            ctx.fill();
+            ctx.restore();
+
+            // 2. 內部大圓角主卡區（半徑 56px）
+            const p=24,ix=p,iy=p,iw=W-p*2,ih=H-p*2;
+            ctx.save();
+            rr(ctx,ix,iy,iw,ih,56);ctx.clip();
 
             if(S.bgMode==="rain"){
               const rg=ctx.createLinearGradient(0,iy,0,iy+ih);
-              rg.addColorStop(0,"#84a7cc");rg.addColorStop(1,"#bdd3e8");
+              rg.addColorStop(0,"#8cb0d4");rg.addColorStop(1,"#c6dcf0");
               ctx.fillStyle=rg;ctx.fillRect(ix,iy,iw,ih);
-              ctx.strokeStyle="rgba(255,255,255,.65)";ctx.lineWidth=2.5;ctx.beginPath();
+              ctx.strokeStyle="rgba(255,255,255,.70)";ctx.lineWidth=2.6;ctx.beginPath();
               for(const d of hudDrops){
                 const rx=ix+d.x*iw,ry=iy+d.y*ih;
                 ctx.moveTo(rx,ry);ctx.lineTo(rx-5,ry+d.l);
                 d.y+=d.s;if(d.y>1.06){d.y=-0.06;d.x=Math.random()}
               }
               ctx.stroke();
-              ctx.fillStyle="rgba(252,253,255,.76)";
+              ctx.fillStyle="rgba(255,255,255,.52)";
               ctx.fillRect(ix,iy,iw,ih);
             }else if(S.bgMode==="media"){
-              ctx.fillStyle="#e2e8f0";ctx.fillRect(ix,iy,iw,ih);
+              ctx.fillStyle="#dbe4ee";ctx.fillRect(ix,iy,iw,ih);
               if(S.mediaType==="image"&&bgImg.complete&&bgImg.naturalWidth>0){
                 drawCover(ctx,bgImg,bgImg.naturalWidth,bgImg.naturalHeight,ix,iy,iw,ih);
               }else if(S.mediaType==="video"&&bgVid.readyState>=2){
                 drawCover(ctx,bgVid,bgVid.videoWidth,bgVid.videoHeight,ix,iy,iw,ih);
               }
-              ctx.fillStyle="rgba(250,252,255,.78)";
+              ctx.fillStyle="rgba(255,255,255,.46)";
               ctx.fillRect(ix,iy,iw,ih);
             }else{
               const gg=ctx.createLinearGradient(0,iy,0,iy+ih);
-              gg.addColorStop(0,"rgba(251,252,255,.97)");gg.addColorStop(1,"rgba(241,245,251,.97)");
+              gg.addColorStop(0,"rgba(251,252,255,.94)");gg.addColorStop(1,"rgba(239,244,250,.94)");
               ctx.fillStyle=gg;ctx.fillRect(ix,iy,iw,ih);
             }
 
-            // 函數渲染加厚半透明漸層彩虹框（向內擴張 52px 漸隱，不吃掉文字可讀性）
-            for(let step=0;step<14;step++){
-              const alpha=(0.36*Math.pow(1-step/14,1.3)).toFixed(3);
-              ctx.save();
-              ctx.globalAlpha=parseFloat(alpha);
-              ctx.strokeStyle=rainbow;
-              ctx.lineWidth=5.2;
-              const inset=step*3.6+2.5;
-              rr(ctx,ix+inset,iy+inset,iw-inset*2,ih-inset*2,Math.max(16,36-inset));
-              ctx.stroke();
-              ctx.restore();
-            }
+            // 離屏高斯模糊渲染連續無分層半透明彩虹光暈（從邊緣滑順漸隱至中心）
+            gCtx.clearRect(0,0,W,H);
+            gCtx.save();
+            gCtx.filter="blur(22px)";
+            gCtx.strokeStyle=makeRainbow(gCtx,W,H,S.angle);
+            gCtx.lineWidth=42;
+            rr(gCtx,ix+4,iy+4,iw-8,ih-8,52);
+            gCtx.stroke();
+            gCtx.restore();
 
-            // 3. 超大字體頂部四欄（用折線圖高度換取更大字級）
-            const topY=iy+10,topH=156,colW=iw/4,midY=topY+topH+8;
-            ctx.strokeStyle="rgba(15,23,42,.10)";ctx.lineWidth=1.5;ctx.beginPath();
-            for(let c=1;c<=3;c++){const x=ix+colW*c;ctx.moveTo(x,topY+4);ctx.lineTo(x,topY+topH-4)}
-            ctx.moveTo(ix+14,midY);ctx.lineTo(ix+iw-14,midY);ctx.stroke();
+            ctx.save();
+            ctx.globalAlpha=0.52;
+            ctx.drawImage(glowC,0,0);
+            ctx.restore();
+
+            // 3. 上半部（佔高度 50%）超大清晰字體四欄佈局，網速欄加寬避免與 CPU 碰撞
+            const topY=iy+12,topH=212,midY=topY+topH+8;
+            const x1=ix+16,w1=186;
+            const x2=x1+w1,w2=316;
+            const x3=x2+w2,w3=214;
+            const x4=x3+w3;
+
+            ctx.strokeStyle="rgba(15,23,42,.12)";ctx.lineWidth=1.6;ctx.beginPath();
+            [x2,x3,x4].forEach(lx=>{ctx.moveTo(lx,topY+8);ctx.lineTo(lx,topY+topH-8)});
+            ctx.moveTo(ix+18,midY);ctx.lineTo(ix+iw-18,midY);ctx.stroke();
 
             // 欄 1: RAM
-            const c1=ix+14;
-            ctx.fillStyle="#e11d64";ctx.font="800 25px -apple-system,sans-serif";ctx.fillText("RAM",c1,topY+28);
-            ctx.fillStyle="#0f172a";ctx.font="900 62px -apple-system,sans-serif";ctx.fillText(`${Math.round(S.ramPct)}%`,c1,topY+98);
-            ctx.fillStyle="#475569";ctx.font="800 24px -apple-system,sans-serif";ctx.fillText(`${S.ramUsed.toFixed(1)}/${S.ramTotal.toFixed(1)}G`,c1,topY+140);
+            const c1=x1+14;
+            ctx.fillStyle="#e11d64";ctx.font="800 28px -apple-system,sans-serif";ctx.fillText("RAM",c1,topY+34);
+            ctx.fillStyle="#0f172a";ctx.font="900 72px -apple-system,sans-serif";ctx.fillText(`${Math.round(S.ramPct)}%`,c1,topY+124);
+            ctx.fillStyle="#334155";ctx.font="800 30px -apple-system,sans-serif";ctx.fillText(`${S.ramUsed.toFixed(1)}/${S.ramTotal.toFixed(1)}G`,c1,topY+184);
 
-            // 欄 2: ネットワーク
-            const c2=ix+colW+10;
-            ctx.fillStyle="#2563eb";ctx.font="800 25px -apple-system,sans-serif";ctx.fillText("ネットワーク",c2,topY+28);
-            ctx.fillStyle="#0f172a";ctx.font="900 41px -apple-system,sans-serif";ctx.fillText(`↑${S.upMB.toFixed(1)} ↓${S.downMB.toFixed(1)}`,c2,topY+94);
-            ctx.fillStyle="#9333ea";ctx.font="800 24px -apple-system,sans-serif";ctx.fillText(`Σ ${(S.upMB+S.downMB).toFixed(1)} MB/s`,c2,topY+140);
+            // 欄 2: ネットワーク（網速主字體與加總大幅放大）
+            const c2=x2+14;
+            ctx.fillStyle="#2563eb";ctx.font="800 28px -apple-system,sans-serif";ctx.fillText(t.netTitle,c2,topY+34);
+            ctx.fillStyle="#0f172a";ctx.font="900 48px -apple-system,sans-serif";ctx.fillText(`↑${S.upMB.toFixed(1)} ↓${S.downMB.toFixed(1)}`,c2,topY+120);
+            ctx.fillStyle="#9333ea";ctx.font="800 31px -apple-system,sans-serif";ctx.fillText(`Σ ${(S.upMB+S.downMB).toFixed(1)} MB/s`,c2,topY+184);
 
-            // 欄 3: CPU（綠標題 + 灰副標）
-            const c3=ix+colW*2+12;
-            ctx.fillStyle="#16a34a";ctx.font="800 25px -apple-system,sans-serif";ctx.fillText("CPU",c3,topY+28);
-            ctx.fillStyle="#0f172a";ctx.font="900 62px -apple-system,sans-serif";ctx.fillText(`${Math.round(S.totalCpu)}%`,c3,topY+98);
-            ctx.fillStyle="#64748b";ctx.font="800 24px -apple-system,sans-serif";ctx.fillText(`E:${Math.round(S.eCpu)}% P:${Math.round(S.pCpu)}%`,c3,topY+140);
+            // 欄 3: CPU（綠標題 + 放大灰副標 E/P）
+            const c3=x3+14;
+            ctx.fillStyle="#16a34a";ctx.font="800 28px -apple-system,sans-serif";ctx.fillText("CPU",c3,topY+34);
+            ctx.fillStyle="#0f172a";ctx.font="900 72px -apple-system,sans-serif";ctx.fillText(`${Math.round(S.totalCpu)}%`,c3,topY+124);
+            ctx.fillStyle="#475569";ctx.font="800 29px -apple-system,sans-serif";ctx.fillText(`E:${Math.round(S.eCpu)}% P:${Math.round(S.pCpu)}%`,c3,topY+184);
 
-            // 欄 4: FPS + 呼吸閃爍點 + 純數字溫度
-            const c4=ix+colW*3+12;
+            // 欄 4: FPS + 呼吸閃爍點 + 大字體雙溫度
+            const c4=x4+14;
             const tColors=["#16a34a","#d97706","#ea580c","#dc2626"];
             const tCol=tColors[S.thermalLevel]||"#16a34a";
-            ctx.fillStyle="#475569";ctx.font="800 25px -apple-system,sans-serif";ctx.fillText("FPS",c4,topY+28);
+            ctx.fillStyle="#475569";ctx.font="800 28px -apple-system,sans-serif";ctx.fillText("FPS",c4,topY+34);
             const pulseAlpha=0.35+0.65*(0.5+0.5*Math.sin(S.pulse));
-            const pulseR=7.0+1.8*Math.sin(S.pulse);
+            const pulseR=8.0+2.0*Math.sin(S.pulse);
             ctx.save();
             ctx.globalAlpha=pulseAlpha;
-            ctx.fillStyle=tCol;ctx.beginPath();ctx.arc(c4+64,topY+19,pulseR,0,Math.PI*2);ctx.fill();
+            ctx.fillStyle=tCol;ctx.beginPath();ctx.arc(c4+72,topY+24,pulseR,0,Math.PI*2);ctx.fill();
             ctx.restore();
-            ctx.fillStyle="#0f172a";ctx.font="900 62px -apple-system,sans-serif";ctx.fillText(`${Math.round(S.fps)}`,c4,topY+98);
-            ctx.fillStyle=tCol;ctx.font="800 21px -apple-system,sans-serif";ctx.fillText(`${S.tempC.toFixed(1)}°C / ${S.tempK.toFixed(1)}K`,c4,topY+140);
+            ctx.fillStyle="#0f172a";ctx.font="900 72px -apple-system,sans-serif";ctx.fillText(`${Math.round(S.fps)}`,c4,topY+124);
+            ctx.fillStyle=tCol;ctx.font="800 25px -apple-system,sans-serif";ctx.fillText(`${S.tempC.toFixed(1)}°C / ${S.tempK.toFixed(1)}K`,c4,topY+184);
 
-            // 4. 底部雙張 60 秒折線圖
-            const cy2=midY+10,ch=ih-(cy2-iy)-10,hw=(iw-32)/2;
-            const L={x:ix+10,y:cy2,w:hw,h:ch},R={x:ix+10+hw+12,y:cy2,w:hw,h:ch};
+            // 4. 下半部（保留 PiP 視窗約一半高度）半透明卡底雙折線圖
+            const cy2=midY+10,ch=ih-(cy2-iy)-14,hw=(iw-44)/2;
+            const L={x:ix+16,y:cy2,w:hw,h:ch},R={x:ix+16+hw+12,y:cy2,w:hw,h:ch};
 
-            // 左圖：60秒 ネットワーク（三線各自獨立縮放，且把 Σ加總 畫在最上層防止與上傳重合時蒸發）
-            rr(ctx,L.x,L.y,L.w,L.h,16);ctx.fillStyle="rgba(255,255,255,.86)";ctx.fill();
-            ctx.fillStyle="#0f172a";ctx.font="800 20px -apple-system,sans-serif";ctx.fillText("60秒 ネットワーク",L.x+12,L.y+25);
+            // 左圖：60秒 ネットワーク（半透明卡底 + 三線獨立縮放 + 頂層 Σ加總）
+            rr(ctx,L.x,L.y,L.w,L.h,22);ctx.fillStyle="rgba(255,255,255,.56)";ctx.fill();
+            ctx.fillStyle="#0f172a";ctx.font="800 20px -apple-system,sans-serif";ctx.fillText(t.netChart,L.x+14,L.y+25);
             ctx.font="800 17px -apple-system,sans-serif";
-            ctx.fillStyle="#2563eb";ctx.fillText("●↑上傳",L.x+12,L.y+49);
-            ctx.fillStyle="#16a34a";ctx.fillText("●↓下載",L.x+100,L.y+49);
-            ctx.fillStyle="#9333ea";ctx.fillText("┄Σ加總",L.x+188,L.y+49);
+            ctx.fillStyle="#2563eb";ctx.fillText(t.upLeg,L.x+14,L.y+48);
+            ctx.fillStyle="#16a34a";ctx.fillText(t.dnLeg,L.x+116,L.y+48);
+            ctx.fillStyle="#9333ea";ctx.fillText(t.sumLeg,L.x+218,L.y+48);
 
-            const lp={x:L.x+12,y:L.y+60,w:L.w-24,h:L.h-70};
-            ctx.strokeStyle="rgba(15,23,42,.07)";ctx.lineWidth=1.2;ctx.beginPath();
+            const lp={x:L.x+14,y:L.y+58,w:L.w-28,h:L.h-68};
+            ctx.strokeStyle="rgba(15,23,42,.08)";ctx.lineWidth=1.2;ctx.beginPath();
             for(let k=0;k<=2;k++){const gy=lp.y+(lp.h*k)/2;ctx.moveTo(lp.x,gy);ctx.lineTo(lp.x+lp.w,gy)}
             ctx.stroke();
 
@@ -796,23 +935,23 @@ jobs:
             line(ctx,lp,S.upH,mxUp,"#2563eb",3.4,null,null);
             line(ctx,lp,S.sumH,mxSum,"#9333ea",3.0,[8,5],null);
 
-            // 右圖：60秒 CPU（藍色全部 + 線下半透明漸層填充）
-            rr(ctx,R.x,R.y,R.w,R.h,16);ctx.fillStyle="rgba(255,255,255,.86)";ctx.fill();
-            ctx.fillStyle="#0f172a";ctx.font="800 20px -apple-system,sans-serif";ctx.fillText("60秒 CPU",R.x+12,R.y+25);
-            ctx.fillStyle="#64748b";ctx.font="700 16px -apple-system,sans-serif";ctx.fillText("0~100%",R.x+R.w-78,R.y+25);
+            // 右圖：60秒 CPU（半透明卡底 + 藍色全部 + 線下半透明漸層）
+            rr(ctx,R.x,R.y,R.w,R.h,22);ctx.fillStyle="rgba(255,255,255,.56)";ctx.fill();
+            ctx.fillStyle="#0f172a";ctx.font="800 20px -apple-system,sans-serif";ctx.fillText(t.cpuChart,R.x+14,R.y+25);
+            ctx.fillStyle="#475569";ctx.font="700 16px -apple-system,sans-serif";ctx.fillText("0~100%",R.x+R.w-82,R.y+25);
             ctx.font="800 17px -apple-system,sans-serif";
-            ctx.fillStyle="#2563eb";ctx.fillText("●全部",R.x+12,R.y+49);
-            ctx.fillStyle="#16a34a";ctx.fillText(`●${S.eCount}節能`,R.x+90,R.y+49);
-            ctx.fillStyle="#e11d48";ctx.fillText(`●${S.pCount}效能`,R.x+176,R.y+49);
+            ctx.fillStyle="#2563eb";ctx.fillText(t.allLeg,R.x+14,R.y+48);
+            ctx.fillStyle="#16a34a";ctx.fillText(`●${S.eCount}${t.eLeg}`,R.x+96,R.y+48);
+            ctx.fillStyle="#e11d48";ctx.fillText(`●${S.pCount}${t.pLeg}`,R.x+202,R.y+48);
 
-            const rp={x:R.x+12,y:R.y+60,w:R.w-24,h:R.h-70};
-            ctx.strokeStyle="rgba(15,23,42,.07)";ctx.lineWidth=1.2;ctx.beginPath();
+            const rp={x:R.x+14,y:R.y+58,w:R.w-28,h:R.h-68};
+            ctx.strokeStyle="rgba(15,23,42,.08)";ctx.lineWidth=1.2;ctx.beginPath();
             for(let k=0;k<=2;k++){const gy=rp.y+(rp.h*k)/2;ctx.moveTo(rp.x,gy);ctx.lineTo(rp.x+rp.w,gy)}
             ctx.stroke();
 
             const cpuBlueFill=ctx.createLinearGradient(0,rp.y,0,rp.y+rp.h);
-            cpuBlueFill.addColorStop(0,"rgba(37,99,235,0.30)");
-            cpuBlueFill.addColorStop(1,"rgba(37,99,235,0.02)");
+            cpuBlueFill.addColorStop(0,"rgba(37,99,235,0.32)");
+            cpuBlueFill.addColorStop(1,"rgba(37,99,235,0.03)");
 
             line(ctx,rp,S.cAll,100,"#2563eb",3.6,null,cpuBlueFill);
             line(ctx,rp,S.cE,100,"#16a34a",3.0,null,null);
@@ -822,9 +961,10 @@ jobs:
             if(videoTrack&&typeof videoTrack.requestFrame==="function"){try{videoTrack.requestFrame()}catch(_){}}
           }
 
+          applyLang(detectLang());
           window.nativeTick=draw;
           draw();
-          setInterval(draw,95);
+          setInterval(draw,75);
 
           const vid=document.getElementById("pipVideo"),hero=document.getElementById("heroBtn");let bound=false;
           function bind(){
@@ -837,10 +977,14 @@ jobs:
           }
           bind();
 
-          const sync=a=>hero.textContent=a?"八線測速運行中 • 點擊收回大字體畫中畫":"點此啟動八線測速 + 彈出大字體畫中畫";
-          vid.addEventListener("enterpictureinpicture",()=>sync(true));
-          vid.addEventListener("leavepictureinpicture",()=>sync(false));
-          vid.addEventListener("webkitpresentationmodechanged",()=>sync(vid.webkitPresentationMode==="picture-in-picture"));
+          function syncPip(a){
+            S.pipActive=a;
+            const t=I18N[S.lang];
+            hero.textContent=a?t.heroActive:t.heroIdle;
+          }
+          vid.addEventListener("enterpictureinpicture",()=>syncPip(true));
+          vid.addEventListener("leavepictureinpicture",()=>syncPip(false));
+          vid.addEventListener("webkitpresentationmodechanged",()=>syncPip(vid.webkitPresentationMode==="picture-in-picture"));
 
           async function enterPiPFlow(){
             if(S.mode==="paused")setMode("dual");
@@ -868,7 +1012,7 @@ jobs:
           }
           EOF
 
-      - name: Generate App Icon
+      - name: Generate Abstract Geometric App Icon
         run: |
           mkdir -p Assets.xcassets/AppIcon.appiconset
           cat << 'EOF' > Assets.xcassets/AppIcon.appiconset/Contents.json
@@ -883,31 +1027,90 @@ jobs:
           EOF
           python3 -c '
           import struct, zlib, math
+
+          def clamp(v):
+              return 0 if v < 0 else (255 if v > 255 else int(v))
+
+          def in_poly(x, y, pts):
+              inside = False
+              j = len(pts) - 1
+              for i in range(len(pts)):
+                  xi, yi = pts[i]
+                  xj, yj = pts[j]
+                  if ((yi > y) != (yj > y)) and (x < (xj - xi) * (y - yi) / (yj - yi + 1e-9) + xi):
+                      inside = not inside
+                  j = i
+              return inside
+
           def make_png(size):
               w = h = size
-              cx = cy = (size - 1) / 2.0
-              r_outer, r_in, r_out, r_core = size * 0.44, size * 0.34, size * 0.40, size * 0.14
+              s = float(size)
+              # 抽象彩色幾何空間：深邃星雲底 + 多層透視稜鏡切面 + 發光幾何球與網格線
+              poly1 = [(0.08*s, 0.22*s), (0.58*s, 0.06*s), (0.76*s, 0.48*s), (0.24*s, 0.66*s)]
+              poly2 = [(0.34*s, 0.30*s), (0.92*s, 0.18*s), (0.86*s, 0.78*s), (0.42*s, 0.84*s)]
+              poly3 = [(0.14*s, 0.56*s), (0.64*s, 0.44*s), (0.74*s, 0.92*s), (0.18*s, 0.90*s)]
+              tri   = [(0.48*s, 0.16*s), (0.84*s, 0.64*s), (0.22*s, 0.74*s)]
+
               rows = []
               for y in range(h):
+                  ny = y / s
                   row = bytearray([0])
                   for x in range(w):
-                      dx, dy = x - cx, y - cy
-                      dist, ang = math.hypot(dx, dy), math.atan2(dy, dx)
-                      t = (ang + math.pi) / (2 * math.pi)
-                      r, g, b = int(20 + 25 * (y / h)), int(42 + 65 * (y / h)), int(78 + 115 * (y / h))
-                      if r_in <= dist <= r_out:
-                          hue = (t * 6.0) % 6.0
-                          xc = int(255 * (1 - abs(hue % 2 - 1)))
-                          r, g, b = [(255,xc,70),(xc,255,90),(60,255,210),(70,175,255),(155,95,255),(255,85,195)][int(hue)]
-                      elif r_out < dist <= r_outer: r, g, b = 235, 246, 255
-                      elif dist <= r_core or (r_core < dist < r_in * 0.92 and abs(ang + 0.65) < 0.09): r, g, b = 255, 255, 255
-                      row.extend((r, g, b, 255))
+                      nx = x / s
+                      # 空間漸層底色
+                      r = 16.0 + 38.0 * nx + 24.0 * ny
+                      g = 22.0 + 34.0 * (1.0 - nx) + 48.0 * ny
+                      b = 58.0 + 95.0 * (1.0 - ny) + 55.0 * nx
+
+                      # 幾何切面 1：洋紅到珊瑚橘
+                      if in_poly(x, y, poly1):
+                          r = r * 0.35 + (248.0 - 40.0 * ny) * 0.65
+                          g = g * 0.35 + (68.0 + 95.0 * nx) * 0.65
+                          b = b * 0.35 + (142.0 + 60.0 * (1.0 - nx)) * 0.65
+
+                      # 幾何切面 2：青藍到電光紫
+                      if in_poly(x, y, poly2):
+                          r = r * 0.38 + (56.0 + 115.0 * ny) * 0.62
+                          g = g * 0.38 + (182.0 - 65.0 * ny) * 0.62
+                          b = b * 0.38 + (252.0 - 20.0 * nx) * 0.62
+
+                      # 幾何切面 3：翡翠綠到暖金黃
+                      if in_poly(x, y, poly3):
+                          r = r * 0.40 + (48.0 + 195.0 * nx) * 0.60
+                          g = g * 0.40 + (218.0 - 15.0 * ny) * 0.60
+                          b = b * 0.40 + (156.0 - 95.0 * nx) * 0.60
+
+                      # 中心懸浮半透明白金稜鏡三角
+                      if in_poly(x, y, tri):
+                          r = r * 0.68 + 255.0 * 0.32
+                          g = g * 0.68 + 250.0 * 0.32
+                          b = b * 0.68 + 245.0 * 0.32
+
+                      # 空間透視發光球體與對角光束
+                      d_orb = math.hypot(nx - 0.64, ny - 0.34)
+                      if d_orb < 0.16:
+                          glow = math.pow(1.0 - d_orb / 0.16, 1.8)
+                          r += 255.0 * glow * 0.72
+                          g += 245.0 * glow * 0.72
+                          b += 220.0 * glow * 0.72
+
+                      beam = abs((nx - 0.15) * 0.72 - (ny - 0.82) * 0.69)
+                      if beam < 0.012:
+                          bglow = (1.0 - beam / 0.012) * 0.55
+                          r += 255.0 * bglow
+                          g += 255.0 * bglow
+                          b += 255.0 * bglow
+
+                      row.extend((clamp(r), clamp(g), clamp(b), 255))
                   rows.append(bytes(row))
+
               def chunk(tag, data):
                   return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
               return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"".join(rows), 9)) + chunk(b"IEND", b"")
+
           for s in (120, 180, 1024):
-              open(f"Assets.xcassets/AppIcon.appiconset/icon_{s}.png", "wb").write(make_png(s))
+              with open(f"Assets.xcassets/AppIcon.appiconset/icon_{s}.png", "wb") as f:
+                  f.write(make_png(s))
           '
 
       - name: Generate Xcode Project
