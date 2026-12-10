@@ -246,7 +246,9 @@ jobs:
               private var renderTimer: Timer?
               private var displayLink: CADisplayLink?
               private var frameCounter: Int = 0
-              private var lastFrameTimestamp: CFTimeInterval = 0
+              private var windowStartTimestamp: CFTimeInterval = 0
+              private var prevFrameTimestamp: CFTimeInterval = 0
+              private var maxFrameDelta: CFTimeInterval = 0
               private var lastFpsEmitTime: TimeInterval = 0
               private var currentFps: Double = 60.0
               private let maxRefreshRate: Int = UIScreen.main.maximumFramesPerSecond
@@ -266,18 +268,22 @@ jobs:
 
                   displayLink?.invalidate()
                   let link = CADisplayLink(target: self, selector: #selector(onFrame(_:)))
+                  if #available(iOS 15.0, *) {
+                      let maxFps = Float(maxRefreshRate)
+                      link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: maxFps, preferred: maxFps)
+                  }
                   link.add(to: .main, forMode: .common)
                   displayLink = link
 
                   sampleTimer?.invalidate()
-                  let t = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+                  let t = Timer(timeInterval: 0.85, repeats: true) { [weak self] _ in
                       self?.sampleAndEmit()
                   }
                   RunLoop.main.add(t, forMode: .common)
                   sampleTimer = t
 
                   renderTimer?.invalidate()
-                  let rt = Timer(timeInterval: 0.075, repeats: true) { [weak self] _ in
+                  let rt = Timer(timeInterval: 0.055, repeats: true) { [weak self] _ in
                       self?.onRenderTick?()
                   }
                   RunLoop.main.add(rt, forMode: .common)
@@ -287,16 +293,32 @@ jobs:
               }
 
               @objc private func onFrame(_ link: CADisplayLink) {
-                  if lastFrameTimestamp == 0 { lastFrameTimestamp = link.timestamp; return }
+                  let ts = link.timestamp
+                  if windowStartTimestamp == 0 {
+                      windowStartTimestamp = ts
+                      prevFrameTimestamp = ts
+                      return
+                  }
+                  let delta = ts - prevFrameTimestamp
+                  prevFrameTimestamp = ts
+                  if delta > maxFrameDelta { maxFrameDelta = delta }
                   frameCounter += 1
-                  let elapsed = link.timestamp - lastFrameTimestamp
-                  if elapsed >= 0.25 {
-                      let instantFps = min(Double(maxRefreshRate), Double(frameCounter) / elapsed)
-                      currentFps = currentFps * 0.25 + instantFps * 0.75
+
+                  let elapsed = ts - windowStartTimestamp
+                  if elapsed >= 0.16 {
+                      let avgFps = Double(frameCounter) / elapsed
+                      // 偵測單幀卡頓掉幀（若某幀耗時過長，即時拉低反映真實掉幀）
+                      let worstFps = maxFrameDelta > 0 ? (1.0 / maxFrameDelta) : avgFps
+                      let blended = min(avgFps, avgFps * 0.65 + worstFps * 0.35)
+                      let clamped = max(1.0, min(Double(maxRefreshRate), blended))
+                      currentFps = currentFps * 0.15 + clamped * 0.85
+
                       frameCounter = 0
-                      lastFrameTimestamp = link.timestamp
+                      maxFrameDelta = 0
+                      windowStartTimestamp = ts
+
                       let now = Date().timeIntervalSince1970
-                      if now - lastFpsEmitTime >= 0.25 {
+                      if now - lastFpsEmitTime >= 0.15 {
                           lastFpsEmitTime = now
                           onFpsUpdate?(currentFps)
                       }
@@ -483,12 +505,20 @@ jobs:
           cat << 'EOF' > Sources/ContentView.swift
           import SwiftUI
           import WebKit
+          import UIKit
 
-          final class WebCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+          final class WebCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, UIDocumentPickerDelegate {
               let monitor = SystemMonitor()
               let speedEngine = SpeedEngine()
               weak var webView: WKWebView?
               private var isLoaded = false
+
+              private var mediaDir: URL {
+                  let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                  let dir = docs.appendingPathComponent("SavedMedia", isDirectory: true)
+                  try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                  return dir
+              }
 
               override init() {
                   super.init()
@@ -530,12 +560,57 @@ jobs:
                   SilentAudioKeeper.shared.start()
                   if action == "setMode" {
                       speedEngine.setMode(dict["mode"] as? String ?? "paused", customEndpoint: dict["url"] as? String ?? "")
+                  } else if action == "pickMedia" {
+                      presentMediaPicker()
+                  } else if action == "clearSavedMedia" {
+                      try? FileManager.default.removeItem(at: mediaDir)
+                  }
+              }
+
+              private func presentMediaPicker() {
+                  DispatchQueue.main.async {
+                      guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+                            let root = scene.windows.first?.rootViewController else { return }
+                      var top = root
+                      while let presented = top.presentedViewController { top = presented }
+                      let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.image, .movie], asCopy: true)
+                      picker.delegate = self
+                      picker.allowsMultipleSelection = false
+                      top.present(picker, animated: true)
+                  }
+              }
+
+              func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+                  guard let src = urls.first else { return }
+                  try? FileManager.default.removeItem(at: mediaDir)
+                  let ext = src.pathExtension.lowercased().isEmpty ? "dat" : src.pathExtension.lowercased()
+                  let dst = mediaDir.appendingPathComponent("custom_bg.\(ext)")
+                  do {
+                      try FileManager.default.copyItem(at: src, to: dst)
+                      notifySavedMedia(fileURL: dst)
+                  } catch {}
+              }
+
+              private func restoreSavedMediaIfExists() {
+                  guard let files = try? FileManager.default.contentsOfDirectory(at: mediaDir, includingPropertiesForKeys: nil),
+                        let first = files.first(where: { $0.lastPathComponent.hasPrefix("custom_bg.") }) else { return }
+                  notifySavedMedia(fileURL: first)
+              }
+
+              private func notifySavedMedia(fileURL: URL) {
+                  let ext = fileURL.pathExtension.lowercased()
+                  let videoExts = ["mp4", "mov", "m4v", "webm", "avi"]
+                  let type = videoExts.contains(ext) ? "video" : "image"
+                  let escaped = fileURL.absoluteString.replacingOccurrences(of: "'", with: "\\'")
+                  DispatchQueue.main.async {
+                      self.webView?.evaluateJavaScript("window.onNativeMediaLoaded&&window.onNativeMediaLoaded('\(escaped)','\(type)');", completionHandler: nil)
                   }
               }
 
               func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
                   isLoaded = true
                   monitor.start()
+                  restoreSavedMediaIfExists()
                   if AppCommandBus.shared.pendingAutoLaunch {
                       AppCommandBus.shared.pendingAutoLaunch = false
                       DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
@@ -561,6 +636,7 @@ jobs:
                   cfg.allowsInlineMediaPlayback = true
                   cfg.allowsPictureInPictureMediaPlayback = true
                   cfg.mediaTypesRequiringUserActionForPlayback = []
+                  cfg.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
 
                   let wv = WKWebView(frame: .zero, configuration: cfg)
                   wv.navigationDelegate = context.coordinator
@@ -568,7 +644,11 @@ jobs:
                   wv.backgroundColor = .clear
                   wv.scrollView.contentInsetAdjustmentBehavior = .never
                   context.coordinator.webView = wv
-                  wv.loadHTMLString(Self.html, baseURL: URL(string: "https://localhost/"))
+
+                  let tmpHtml = FileManager.default.temporaryDirectory.appendingPathComponent("perfhud_index.html")
+                  try? Self.html.write(to: tmpHtml, atomically: true, encoding: .utf8)
+                  let docsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                  wv.loadFileURL(tmpHtml, allowingReadAccessTo: docsDir)
                   return wv
               }
 
@@ -578,28 +658,81 @@ jobs:
           <!DOCTYPE html><html lang="zh-Hant"><head><meta charset="UTF-8"/>
           <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"/>
           <style>
+          :root{
+            --bg-top:#eef2f7;--bg-bot:#dde4ee;--text-main:#1c2430;--text-sub:#475569;
+            --pill-bg:rgba(255,255,255,.92);--pill-bd:rgba(15,23,42,.12);--pill-tx:#1e293b;
+            --card-bg:rgba(255,255,255,.92);--inp-bg:#ffffff;--inp-tx:#111827;--amber:#a65814;
+          }
+          body.dark-ui{
+            --bg-top:#131720;--bg-bot:#0b0e14;--text-main:#f1f5f9;--text-sub:#94a3b8;
+            --pill-bg:rgba(30,36,48,.90);--pill-bd:rgba(255,255,255,.14);--pill-tx:#e2e8f0;
+            --card-bg:rgba(24,29,39,.90);--inp-bg:#0f131a;--inp-tx:#f8fafc;--amber:#fbbf24;
+          }
           *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-          html,body{margin:0;padding:0;width:100vw;min-height:100vh;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","PingFang TC",sans-serif;background:linear-gradient(180deg,#eef2f7 0%,#dde4ee 100%);color:#1c2430;overflow-x:hidden}
+          html,body{margin:0;padding:0;width:100vw;min-height:100vh;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","PingFang TC",sans-serif;background:linear-gradient(180deg,var(--bg-top) 0%,var(--bg-bot) 100%);color:var(--text-main);overflow-x:hidden;transition:background .25s}
           #bgCanvas,#bgImage,#bgVideo{position:fixed;top:0;left:0;width:100vw;height:100vh;object-fit:cover;z-index:0;pointer-events:none;display:none}
-          .wrap{position:relative;z-index:1;max-width:560px;margin:0 auto;padding:52px 12px 28px;display:flex;flex-direction:column;gap:9px}
-          .hero-btn{width:100%;border:none;border-radius:999px;padding:15px 18px;font-size:16px;font-weight:800;color:#fff;background:linear-gradient(90deg,#f42874 0%,#1478fa 100%);box-shadow:0 6px 18px rgba(20,120,250,.32)}
-          .hero-btn:active{transform:scale(.985)}
+          .wrap{position:relative;z-index:1;max-width:560px;margin:0 auto;padding:52px 12px 30px;display:flex;flex-direction:column;gap:9px}
+          .top-bar{display:flex;gap:8px;align-items:stretch}
+          .hero-btn{flex:1;border:none;border-radius:999px;padding:14px 16px;font-size:15px;font-weight:800;color:#fff;background:linear-gradient(90deg,#f42874 0%,#1478fa 100%);box-shadow:0 6px 18px rgba(20,120,250,.32)}
+          .hero-btn:active,.gear-btn:active{transform:scale(.97)}
+          .gear-btn{border:1.5px solid var(--pill-bd);border-radius:999px;padding:0 15px;font-size:14px;font-weight:800;background:var(--pill-bg);color:var(--pill-tx);box-shadow:0 4px 12px rgba(0,0,0,.1);white-space:nowrap}
+          .gear-btn.active{border-color:#2563eb;color:#3b82f6}
           .row4{display:grid;grid-template-columns:repeat(4,1fr);gap:7px}
           .row3{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}
-          .pill{background:rgba(255,255,255,.94);border:1.5px solid rgba(15,23,42,.12);border-radius:11px;padding:9px 4px;font-size:14px;font-weight:700;color:#1e293b;text-align:center;box-shadow:0 2px 8px rgba(15,23,42,.08)}
-          .pill.active{border-color:#1472f5;color:#1472f5;background:#ffffff;box-shadow:0 3px 12px rgba(20,114,245,.22)}
-          .stage{position:relative;width:100%;border-radius:36px;overflow:hidden;box-shadow:0 12px 28px rgba(15,35,70,.22)}
+          .pill{background:var(--pill-bg);border:1.5px solid var(--pill-bd);border-radius:11px;padding:9px 4px;font-size:13.5px;font-weight:700;color:var(--pill-tx);text-align:center;box-shadow:0 2px 8px rgba(0,0,0,.06)}
+          .pill.active{border-color:#2563eb;color:#2563eb;box-shadow:0 3px 12px rgba(37,99,235,.22)}
+          body.dark-ui .pill.active{border-color:#60a5fa;color:#60a5fa}
+          .stage{position:relative;width:100%;border-radius:42px;overflow:hidden;box-shadow:0 12px 28px rgba(10,20,40,.26)}
           #hudCanvas{display:block;width:100%;height:auto}
           #pipVideo{position:absolute;inset:0;width:100%;height:100%;opacity:.02;pointer-events:none;object-fit:fill}
-          .card{background:rgba(255,255,255,.92);border:1px solid rgba(15,23,42,.1);border-radius:16px;padding:12px 14px;display:flex;flex-direction:column;gap:6px;box-shadow:0 4px 16px rgba(15,23,42,.1)}
-          .amber{font-size:13px;font-weight:700;color:#a65814}
-          .gray{font-size:13px;font-weight:600;color:#475569}
-          .inp{width:100%;border:1px solid rgba(15,23,42,.18);border-radius:9px;padding:10px 12px;font-size:13px;background:#fff;color:#111827;outline:none}
+          .card{background:var(--card-bg);border:1px solid var(--pill-bd);border-radius:16px;padding:12px 14px;display:flex;flex-direction:column;gap:7px;box-shadow:0 4px 16px rgba(0,0,0,.08)}
+          .amber{font-size:13px;font-weight:700;color:var(--amber)}
+          .gray{font-size:13px;font-weight:600;color:var(--text-sub)}
+          .inp{width:100%;border:1px solid var(--pill-bd);border-radius:9px;padding:10px 12px;font-size:13px;background:var(--inp-bg);color:var(--inp-tx);outline:none}
+          .settings-panel{display:none;flex-direction:column;gap:11px}
+          .settings-panel.open{display:flex}
+          .s-head{display:flex;justify-content:space-between;align-items:center;font-size:15px;font-weight:800}
+          .s-row{display:flex;flex-direction:column;gap:4px}
+          .s-lbl{display:flex;justify-content:space-between;font-size:13px;font-weight:700;color:var(--text-sub)}
+          .s-lbl span:last-child{color:#3b82f6;font-variant-numeric:tabular-nums}
+          input[type=range]{width:100%;accent-color:#2563eb;height:6px;border-radius:4px}
+          .s-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:2px}
           </style></head><body>
           <canvas id="bgCanvas"></canvas><img id="bgImage" alt=""/><video id="bgVideo" playsinline webkit-playsinline muted loop autoplay></video>
-          <input type="file" id="picker" accept="image/*,video/*" style="display:none"/>
           <div class="wrap">
-            <button class="hero-btn" id="heroBtn"></button>
+            <div class="top-bar">
+              <button class="hero-btn" id="heroBtn"></button>
+              <button class="gear-btn" id="settingsBtn"></button>
+            </div>
+
+            <div class="card settings-panel" id="settingsPanel">
+              <div class="s-head"><span id="sPanelTitle"></span></div>
+              <div class="s-row">
+                <div class="s-lbl"><span id="lblContentAlpha"></span><span id="valContentAlpha"></span></div>
+                <input type="range" id="rngContentAlpha" min="0" max="100" value="98"/>
+              </div>
+              <div class="s-row">
+                <div class="s-lbl"><span id="lblRainbowAlpha"></span><span id="valRainbowAlpha"></span></div>
+                <input type="range" id="rngRainbowAlpha" min="0" max="100" value="88"/>
+              </div>
+              <div class="s-row">
+                <div class="s-lbl"><span id="lblRainbowSpeed"></span><span id="valRainbowSpeed"></span></div>
+                <input type="range" id="rngRainbowSpeed" min="0" max="100" value="42"/>
+              </div>
+              <div class="s-row">
+                <div class="s-lbl"><span id="lblCornerRadius"></span><span id="valCornerRadius"></span></div>
+                <input type="range" id="rngCornerRadius" min="0" max="100" value="78"/>
+              </div>
+              <div class="s-row">
+                <div class="s-lbl"><span id="lblChartCardAlpha"></span><span id="valChartCardAlpha"></span></div>
+                <input type="range" id="rngChartCardAlpha" min="0" max="100" value="54"/>
+              </div>
+              <div class="s-actions">
+                <button class="pill" id="btnResetPrefs"></button>
+                <button class="pill" id="btnClearMedia"></button>
+              </div>
+            </div>
+
             <div class="row4" id="modeRow">
               <button class="pill" data-mode="dual"></button>
               <button class="pill" data-mode="upload"></button>
@@ -627,39 +760,91 @@ jobs:
             </div>
           </div>
           <script>
+          const STORE_KEY="perfhud_prefs_v4";
+          const DEFAULT_PREFS={
+            lang:"",
+            mode:"paused",
+            bgMode:"gray",
+            customUrl:"",
+            contentOpacity:98,   // 文字與折線圖不透明度 98%（即預設 2% 透明度）
+            rainbowOpacity:88,   // 彩虹框整體不透明度
+            rainbowSpeed:42,     // 彩虹框轉速 0~100%
+            cornerRadius:78,     // 四角圓角半徑（配合 iOS 27.3 大圓角）
+            chartCardOpacity:54  // 折線圖卡底不透明度
+          };
+
+          function loadPrefs(){
+            try{
+              const raw=localStorage.getItem(STORE_KEY);
+              if(raw)return Object.assign({},DEFAULT_PREFS,JSON.parse(raw));
+            }catch(_){}
+            return Object.assign({},DEFAULT_PREFS);
+          }
+          const P=loadPrefs();
+          function savePrefs(){
+            try{localStorage.setItem(STORE_KEY,JSON.stringify(P))}catch(_){}
+          }
+
           const I18N={
             "zh-Hant":{
-              heroIdle:"點此啟動八線測速 + 彈出大字體畫中畫",
-              heroActive:"八線測速運行中 • 點擊收回大字體畫中畫",
+              heroIdle:"啟動八線測速 + 彈出畫中畫",
+              heroActive:"測速運行中 • 點擊收回畫中畫",
+              settingsBtn:"⚙ 設定",
+              sPanelTitle:"外觀與遙測偏好設定（自動記憶）",
+              lblContentAlpha:"文字與折線圖不透明度（預設98% / 2%透明）",
+              lblRainbowAlpha:"蘋果智慧彩虹框強度",
+              lblRainbowSpeed:"彩虹框旋轉速度",
+              lblCornerRadius:"四角大圓角半徑（貼合 iOS 27.3）",
+              lblChartCardAlpha:"折線圖卡底不透明度",
+              btnResetPrefs:"恢復預設參數",
+              btnClearMedia:"清除已存背景",
               dual:"雙向全開",upload:"僅上傳",download:"僅下載",paused:"暫停測速",
-              bgGray:"漸層灰背景",bgRain:"動態雨景",bgMedia:"載入照片/影片",
+              bgGray:"漸層灰背景",bgRain:"動態雨景",bgMedia:"匯入照片/影片",
               srcPrefix:"數據來源：iOS Mach 核心硬體直讀",
-              nodeText:"連線節點：八線多路徑高速邊緣節點（捷徑：開始懸浮監控）",
-              urlPh:"選填：輸入自訂區域網路接收網址（留空則使用多路徑高速節點）",
+              nodeText:"連線節點：八線多路徑高速節點（捷徑：開始懸浮監控）",
+              urlPh:"選填：輸入自訂區域網路接收網址（自動記憶）",
               netTitle:"ネットワーク",
               netChart:"60秒 ネットワーク",upLeg:"●↑上傳",dnLeg:"●↓下載",sumLeg:"┄Σ加總",
               cpuChart:"60秒 CPU",allLeg:"●全部",eLeg:"節能",pLeg:"效能"
             },
             "en-US":{
-              heroIdle:"Start 8-Thread Test + Launch Large-Font PiP",
-              heroActive:"8-Thread Running • Tap to Close PiP",
+              heroIdle:"Start 8-Thread Test + Launch PiP",
+              heroActive:"Running • Tap to Close PiP",
+              settingsBtn:"⚙ Settings",
+              sPanelTitle:"Appearance & Telemetry Settings (Auto-Saved)",
+              lblContentAlpha:"Text & Chart Opacity (Default 98% / 2% Trans.)",
+              lblRainbowAlpha:"Apple Intelligence Glow Intensity",
+              lblRainbowSpeed:"Rainbow Rotation Speed",
+              lblCornerRadius:"Corner Radius (iOS 27.3 PiP Match)",
+              lblChartCardAlpha:"Chart Card Opacity",
+              btnResetPrefs:"Reset Defaults",
+              btnClearMedia:"Clear Saved Media",
               dual:"Dual Full",upload:"Upload Only",download:"Download Only",paused:"Pause Test",
-              bgGray:"Gradient Gray",bgRain:"Dynamic Rain",bgMedia:"Load Photo/Video",
+              bgGray:"Gradient Gray",bgRain:"Dynamic Rain",bgMedia:"Import Photo/Video",
               srcPrefix:"Source: iOS Mach Kernel Hardware Telemetry",
               nodeText:"Nodes: 8-Thread Edge Nodes (Shortcut: Start Floating Monitor)",
-              urlPh:"Optional: Custom LAN endpoint URL (leave blank for edge nodes)",
+              urlPh:"Optional: Custom LAN endpoint URL (Auto-saved)",
               netTitle:"Network",
               netChart:"60s Network",upLeg:"●↑Up",dnLeg:"●↓Down",sumLeg:"┄ΣSum",
               cpuChart:"60s CPU",allLeg:"●All",eLeg:"E-Core",pLeg:"P-Core"
             },
             "ja":{
-              heroIdle:"8スレッド速度計測 + 大文字PiPを起動",
-              heroActive:"8スレッド計測中 • タップしてPiPを閉じる",
+              heroIdle:"8スレッド計測 + PiPを起動",
+              heroActive:"計測中 • タップしてPiPを閉じる",
+              settingsBtn:"⚙ 設定",
+              sPanelTitle:"外観とテレメトリ設定（自動保存）",
+              lblContentAlpha:"文字とグラフの不透明度（初期98% / 2%透過）",
+              lblRainbowAlpha:"Apple Intelligence 虹枠強度",
+              lblRainbowSpeed:"虹枠の回転速度",
+              lblCornerRadius:"四隅の角丸半径（iOS 27.3 PiP対応）",
+              lblChartCardAlpha:"グラフ背景カードの不透明度",
+              btnResetPrefs:"初期値に戻す",
+              btnClearMedia:"保存済み背景を削除",
               dual:"双方向全開",upload:"上りのみ",download:"下りのみ",paused:"計測一時停止",
               bgGray:"グラデグレー",bgRain:"動的雨景色",bgMedia:"写真/動画を読込",
               srcPrefix:"データ元：iOS Mach カーネル直接読み取り",
               nodeText:"接続先：8スレッド高速エッジ（ショートカット：フローティング監視を開始）",
-              urlPh:"任意：カスタムLAN受信URLを入力（空欄で高速エッジを使用）",
+              urlPh:"任意：カスタムLAN受信URLを入力（自動保存）",
               netTitle:"ネットワーク",
               netChart:"60秒 ネットワーク",upLeg:"●↑上り",dnLeg:"●↓下り",sumLeg:"┄Σ合計",
               cpuChart:"60秒 CPU",allLeg:"●全体",eLeg:"省電力",pLeg:"高性能"
@@ -668,7 +853,16 @@ jobs:
 
           const S={ramPct:0,ramUsed:0,ramTotal:6,upMB:0,downMB:0,totalCpu:0,eCpu:0,pCpu:0,eCount:4,pCount:2,fps:60,thermalLevel:0,tempC:34.5,tempK:307.65,
             upH:Array(60).fill(0),dnH:Array(60).fill(0),sumH:Array(60).fill(0),cAll:Array(60).fill(0),cE:Array(60).fill(0),cP:Array(60).fill(0),
-            mode:"paused",bgMode:"gray",mediaType:"none",lang:"zh-Hant",pipActive:false,angle:0,pulse:0};
+            mediaType:"none",pipActive:false,isDark:false,angle:0,pulse:0};
+
+          // 系統深色模式監聽與同步
+          const darkMQ=window.matchMedia("(prefers-color-scheme: dark)");
+          function syncDarkMode(){
+            S.isDark=darkMQ.matches;
+            document.body.classList.toggle("dark-ui",S.isDark);
+          }
+          syncDarkMode();
+          if(darkMQ.addEventListener)darkMQ.addEventListener("change",syncDarkMode);
 
           function detectLang(){
             const nl=(navigator.language||"").toLowerCase();
@@ -676,12 +870,36 @@ jobs:
             if(nl.startsWith("en"))return "en-US";
             return "zh-Hant";
           }
+          if(!P.lang)P.lang=detectLang();
+
+          function syncSlidersUI(){
+            document.getElementById("rngContentAlpha").value=P.contentOpacity;
+            document.getElementById("valContentAlpha").textContent=`${P.contentOpacity}%`;
+            document.getElementById("rngRainbowAlpha").value=P.rainbowOpacity;
+            document.getElementById("valRainbowAlpha").textContent=`${P.rainbowOpacity}%`;
+            document.getElementById("rngRainbowSpeed").value=P.rainbowSpeed;
+            document.getElementById("valRainbowSpeed").textContent=`${P.rainbowSpeed}%`;
+            document.getElementById("rngCornerRadius").value=P.cornerRadius;
+            document.getElementById("valCornerRadius").textContent=`${P.cornerRadius}%`;
+            document.getElementById("rngChartCardAlpha").value=P.chartCardOpacity;
+            document.getElementById("valChartCardAlpha").textContent=`${P.chartCardOpacity}%`;
+          }
 
           function applyLang(l){
-            S.lang=I18N[l]?l:"zh-Hant";
-            const t=I18N[S.lang];
-            document.getElementById("langRow").querySelectorAll(".pill").forEach(b=>b.classList.toggle("active",b.dataset.lang===S.lang));
+            P.lang=I18N[l]?l:"zh-Hant";
+            savePrefs();
+            const t=I18N[P.lang];
+            document.getElementById("langRow").querySelectorAll(".pill").forEach(b=>b.classList.toggle("active",b.dataset.lang===P.lang));
             document.getElementById("heroBtn").textContent=S.pipActive?t.heroActive:t.heroIdle;
+            document.getElementById("settingsBtn").textContent=t.settingsBtn;
+            document.getElementById("sPanelTitle").textContent=t.sPanelTitle;
+            document.getElementById("lblContentAlpha").textContent=t.lblContentAlpha;
+            document.getElementById("lblRainbowAlpha").textContent=t.lblRainbowAlpha;
+            document.getElementById("lblRainbowSpeed").textContent=t.lblRainbowSpeed;
+            document.getElementById("lblCornerRadius").textContent=t.lblCornerRadius;
+            document.getElementById("lblChartCardAlpha").textContent=t.lblChartCardAlpha;
+            document.getElementById("btnResetPrefs").textContent=t.btnResetPrefs;
+            document.getElementById("btnClearMedia").textContent=t.btnClearMedia;
             document.querySelector('[data-mode="dual"]').textContent=t.dual;
             document.querySelector('[data-mode="upload"]').textContent=t.upload;
             document.querySelector('[data-mode="download"]').textContent=t.download;
@@ -699,6 +917,35 @@ jobs:
             if(b)applyLang(b.dataset.lang);
           };
 
+          // 設定面板開關與滑桿即時綁定
+          const settingsBtn=document.getElementById("settingsBtn"),settingsPanel=document.getElementById("settingsPanel");
+          settingsBtn.onclick=()=>{
+            const open=settingsPanel.classList.toggle("open");
+            settingsBtn.classList.toggle("active",open);
+          };
+
+          function bindSlider(id,key){
+            const el=document.getElementById(id);
+            el.oninput=()=>{
+              P[key]=parseInt(el.value,10);
+              syncSlidersUI();
+              savePrefs();
+            };
+          }
+          bindSlider("rngContentAlpha","contentOpacity");
+          bindSlider("rngRainbowAlpha","rainbowOpacity");
+          bindSlider("rngRainbowSpeed","rainbowSpeed");
+          bindSlider("rngCornerRadius","cornerRadius");
+          bindSlider("rngChartCardAlpha","chartCardOpacity");
+
+          document.getElementById("btnResetPrefs").onclick=()=>{
+            const keepLang=P.lang;
+            Object.assign(P,DEFAULT_PREFS,{lang:keepLang});
+            syncSlidersUI();
+            applyLang(P.lang);
+            savePrefs();
+          };
+
           const bridge=p=>window.webkit?.messageHandlers?.hudBridge?.postMessage(p);
           window.updateNativeFps=f=>{S.fps=f};
           window.updateNativeTelemetry=d=>{
@@ -706,55 +953,86 @@ jobs:
             const sum=S.upMB+S.downMB;
             S.upH.push(S.upMB);S.upH.shift();S.dnH.push(S.downMB);S.dnH.shift();S.sumH.push(sum);S.sumH.shift();
             S.cAll.push(S.totalCpu);S.cAll.shift();S.cE.push(S.eCpu);S.cE.shift();S.cP.push(S.pCpu);S.cP.shift();
-            const t=I18N[S.lang];
+            const t=I18N[P.lang];
             document.getElementById("srcLine").textContent=`${t.srcPrefix}（${S.tempC.toFixed(1)}°C / ${S.tempK.toFixed(1)}K）`;
           };
 
           const modeRow=document.getElementById("modeRow"),urlInp=document.getElementById("customUrl");
-          function setMode(m){S.mode=m;modeRow.querySelectorAll(".pill").forEach(b=>b.classList.toggle("active",b.dataset.mode===m));bridge({action:"setMode",mode:m,url:urlInp.value.trim()})}
+          urlInp.value=P.customUrl||"";
+          urlInp.oninput=()=>{P.customUrl=urlInp.value;savePrefs()};
+
+          function setMode(m){
+            P.mode=m;savePrefs();
+            modeRow.querySelectorAll(".pill").forEach(b=>b.classList.toggle("active",b.dataset.mode===m));
+            bridge({action:"setMode",mode:m,url:urlInp.value.trim()});
+          }
           modeRow.onclick=e=>{const b=e.target.closest(".pill");if(b)setMode(b.dataset.mode)};
 
-          const bgRow=document.getElementById("bgRow"),bgC=document.getElementById("bgCanvas"),bgCtx=bgC.getContext("2d"),bgImg=document.getElementById("bgImage"),bgVid=document.getElementById("bgVideo"),picker=document.getElementById("picker");
+          const bgRow=document.getElementById("bgRow"),bgC=document.getElementById("bgCanvas"),bgCtx=bgC.getContext("2d"),bgImg=document.getElementById("bgImage"),bgVid=document.getElementById("bgVideo");
           const drops=Array.from({length:85},()=>({x:Math.random(),y:Math.random(),l:16+Math.random()*20,s:.015+Math.random()*.018}));
           const hudDrops=Array.from({length:52},()=>({x:Math.random(),y:Math.random(),l:18+Math.random()*22,s:.018+Math.random()*.022}));
           const resizeBg=()=>{bgC.width=innerWidth*devicePixelRatio;bgC.height=innerHeight*devicePixelRatio};addEventListener("resize",resizeBg);resizeBg();
 
           function stepRainScreen(){
-            if(S.bgMode!=="rain")return;
+            if(P.bgMode!=="rain")return;
             const w=bgC.width,h=bgC.height,g=bgCtx.createLinearGradient(0,0,0,h);
-            g.addColorStop(0,"#87abd0");g.addColorStop(1,"#c1d7ec");bgCtx.fillStyle=g;bgCtx.fillRect(0,0,w,h);
+            if(S.isDark){g.addColorStop(0,"#1e293b");g.addColorStop(1,"#334155")}
+            else{g.addColorStop(0,"#87abd0");g.addColorStop(1,"#c1d7ec")}
+            bgCtx.fillStyle=g;bgCtx.fillRect(0,0,w,h);
             bgCtx.strokeStyle="rgba(255,255,255,.58)";bgCtx.lineWidth=2.2;bgCtx.beginPath();
             for(const d of drops){const x=d.x*w,y=d.y*h;bgCtx.moveTo(x,y);bgCtx.lineTo(x-5,y+d.l*devicePixelRatio);d.y+=d.s;if(d.y>1.05){d.y=-.05;d.x=Math.random()}}
             bgCtx.stroke();
           }
 
+          function applyBgMode(t){
+            P.bgMode=t;savePrefs();
+            bgRow.querySelectorAll(".pill").forEach(x=>x.classList.toggle("active",x.dataset.bg===t));
+            if(t==="gray"){bgC.style.display=bgImg.style.display=bgVid.style.display="none"}
+            else if(t==="rain"){bgImg.style.display=bgVid.style.display="none";bgC.style.display="block";stepRainScreen()}
+            else if(t==="media"){
+              bgC.style.display="none";
+              if(S.mediaType==="video"){bgImg.style.display="none";bgVid.style.display="block";bgVid.play().catch(()=>{})}
+              else if(S.mediaType==="image"){bgVid.style.display="none";bgImg.style.display="block"}
+            }
+          }
+
           bgRow.onclick=e=>{
             const b=e.target.closest(".pill");if(!b)return;
             const t=b.dataset.bg;
-            if(t==="media"){picker.click();return}
-            bgRow.querySelectorAll(".pill").forEach(x=>x.classList.toggle("active",x===b));
-            S.bgMode=t;
-            if(t==="gray"){bgC.style.display=bgImg.style.display=bgVid.style.display="none"}
-            else if(t==="rain"){bgImg.style.display=bgVid.style.display="none";bgC.style.display="block";stepRainScreen()}
+            if(t==="media"){bridge({action:"pickMedia"});return}
+            applyBgMode(t);
           };
 
-          picker.onchange=e=>{
-            const f=e.target.files?.[0];if(!f)return;
-            const u=URL.createObjectURL(f);
-            bgRow.querySelectorAll(".pill").forEach(x=>x.classList.toggle("active",x.dataset.bg==="media"));
-            S.bgMode="media";bgC.style.display="none";
-            if(f.type.startsWith("video/")){S.mediaType="video";bgImg.style.display="none";bgVid.src=u;bgVid.style.display="block";bgVid.play().catch(()=>{})}
-            else{S.mediaType="image";bgVid.style.display="none";bgImg.src=u;bgImg.style.display="block"}
+          document.getElementById("btnClearMedia").onclick=()=>{
+            S.mediaType="none";
+            bgImg.removeAttribute("src");
+            bgVid.removeAttribute("src");
+            bridge({action:"clearSavedMedia"});
+            applyBgMode("gray");
+          };
+
+          window.onNativeMediaLoaded=(fileUrl,type)=>{
+            S.mediaType=type;
+            if(type==="video"){
+              bgImg.style.display="none";
+              bgVid.src=fileUrl;
+              bgVid.style.display="block";
+              bgVid.play().catch(()=>{});
+            }else{
+              bgVid.style.display="none";
+              bgImg.src=fileUrl;
+              bgImg.style.display="block";
+            }
+            applyBgMode("media");
           };
 
           const cv=document.getElementById("hudCanvas"),ctx=cv.getContext("2d");
-          // 離屏畫布專門產生無分層、高斯滑順漸隱的半透明彩虹光暈
-          const glowC=document.createElement("canvas");
-          glowC.width=960;glowC.height=540;
-          const gCtx=glowC.getContext("2d");
           let videoTrack=null;
 
-          function rr(c,x,y,w,h,r){c.beginPath();c.moveTo(x+r,y);c.arcTo(x+w,y,x+w,y+h,r);c.arcTo(x+w,y+h,x,y+h,r);c.arcTo(x,y+h,x,y,r);c.arcTo(x,y,x+w,y,r);c.closePath()}
+          function rr(c,x,y,w,h,r){
+            const mr=Math.min(r,w/2,h/2);
+            c.beginPath();c.moveTo(x+mr,y);c.arcTo(x+w,y,x+w,y+h,mr);c.arcTo(x+w,y+h,x,y+h,mr);c.arcTo(x,y+h,x,y,mr);c.arcTo(x,y,x+w,y,mr);c.closePath();
+          }
           function drawCover(c,el,sw,sh,dx,dy,dw,dh){
             if(!sw||!sh)return;
             const sr=sw/sh,dr=dw/dh;
@@ -772,6 +1050,14 @@ jobs:
             }
             [["0","#ff375f"],[".17","#ff9f0a"],[".34","#ffd60a"],[".51","#30d158"],[".68","#32ade6"],[".85","#5e5ce6"],["1","#ff375f"]].forEach(s=>g.addColorStop(+s[0],s[1]));
             return g;
+          }
+          function fitText(c,txt,x,y,maxW,basePx,weight){
+            let px=basePx;
+            c.font=`${weight} ${px}px -apple-system,sans-serif`;
+            const w=c.measureText(txt).width;
+            if(w>maxW)px=Math.max(16,Math.floor(px*(maxW/w)));
+            c.font=`${weight} ${px}px -apple-system,sans-serif`;
+            c.fillText(txt,x,y);
           }
           function line(c,r,a,mx,col,lw,dash,fillGrad){
             if(a.length<2)return;
@@ -800,34 +1086,32 @@ jobs:
 
           function draw(){
             const W=cv.width,H=cv.height;
-            const t=I18N[S.lang];
-            S.angle=(S.angle+0.13)%(Math.PI*2);
-            S.pulse=(S.pulse+0.34)%(Math.PI*2);
+            const t=I18N[P.lang];
+            const speedStep=(P.rainbowSpeed/100)*0.32;
+            S.angle=(S.angle+speedStep)%(Math.PI*2);
+            S.pulse=(S.pulse+0.36)%(Math.PI*2);
 
-            // 保持背景影片在離開視窗進入背景 PiP 時持續喚醒解碼，防止凍結
-            if(S.bgMode==="media"&&S.mediaType==="video"&&bgVid.paused){
+            if(P.bgMode==="media"&&S.mediaType==="video"&&bgVid.paused){
               bgVid.play().catch(()=>{});
             }
             stepRainScreen();
             ctx.clearRect(0,0,W,H);
 
-            // 1. 大圓角加厚半透明外圈彩虹框（圓角半徑提升至 76px 徹底抵銷 iOS 27.3 PiP 大圓角裁切）
-            const rainbow=makeRainbow(ctx,W,H,S.angle);
-            ctx.save();
-            rr(ctx,0,0,W,H,76);
-            ctx.fillStyle=rainbow;
-            ctx.globalAlpha=0.88;
-            ctx.fill();
-            ctx.restore();
+            // 動態圓角半徑（預設 78% -> 108px，配合 iOS 27.3 PiP 大圓角四角不裁切，四邊維持纖細）
+            const outerR=36+(P.cornerRadius/100)*92;
+            const pad=6;
+            const ix=pad,iy=pad,iw=W-pad*2,ih=H-pad*2;
+            const innerR=Math.max(24,outerR-pad);
 
-            // 2. 內部大圓角主卡區（半徑 56px）
-            const p=24,ix=p,iy=p,iw=W-p*2,ih=H-p*2;
             ctx.save();
-            rr(ctx,ix,iy,iw,ih,56);ctx.clip();
+            rr(ctx,ix,iy,iw,ih,innerR);
+            ctx.clip();
 
-            if(S.bgMode==="rain"){
+            // 1. 底層背景（漸層灰支援系統深色模式同步切換）
+            if(P.bgMode==="rain"){
               const rg=ctx.createLinearGradient(0,iy,0,iy+ih);
-              rg.addColorStop(0,"#8cb0d4");rg.addColorStop(1,"#c6dcf0");
+              if(S.isDark){rg.addColorStop(0,"#1e293b");rg.addColorStop(1,"#334155")}
+              else{rg.addColorStop(0,"#8cb0d4");rg.addColorStop(1,"#c6dcf0")}
               ctx.fillStyle=rg;ctx.fillRect(ix,iy,iw,ih);
               ctx.strokeStyle="rgba(255,255,255,.70)";ctx.lineWidth=2.6;ctx.beginPath();
               for(const d of hudDrops){
@@ -836,140 +1120,166 @@ jobs:
                 d.y+=d.s;if(d.y>1.06){d.y=-0.06;d.x=Math.random()}
               }
               ctx.stroke();
-              ctx.fillStyle="rgba(255,255,255,.52)";
+              ctx.fillStyle=S.isDark?"rgba(15,23,42,.48)":"rgba(255,255,255,.46)";
               ctx.fillRect(ix,iy,iw,ih);
-            }else if(S.bgMode==="media"){
-              ctx.fillStyle="#dbe4ee";ctx.fillRect(ix,iy,iw,ih);
+            }else if(P.bgMode==="media"){
+              ctx.fillStyle=S.isDark?"#0f172a":"#dbe4ee";ctx.fillRect(ix,iy,iw,ih);
               if(S.mediaType==="image"&&bgImg.complete&&bgImg.naturalWidth>0){
                 drawCover(ctx,bgImg,bgImg.naturalWidth,bgImg.naturalHeight,ix,iy,iw,ih);
               }else if(S.mediaType==="video"&&bgVid.readyState>=2){
                 drawCover(ctx,bgVid,bgVid.videoWidth,bgVid.videoHeight,ix,iy,iw,ih);
               }
-              ctx.fillStyle="rgba(255,255,255,.46)";
+              ctx.fillStyle=S.isDark?"rgba(15,23,42,.42)":"rgba(255,255,255,.38)";
               ctx.fillRect(ix,iy,iw,ih);
             }else{
               const gg=ctx.createLinearGradient(0,iy,0,iy+ih);
-              gg.addColorStop(0,"rgba(251,252,255,.94)");gg.addColorStop(1,"rgba(239,244,250,.94)");
+              if(S.isDark){
+                gg.addColorStop(0,"rgba(24,29,39,.96)");gg.addColorStop(1,"rgba(14,18,26,.96)");
+              }else{
+                gg.addColorStop(0,"rgba(251,252,255,.96)");gg.addColorStop(1,"rgba(237,242,249,.96)");
+              }
               ctx.fillStyle=gg;ctx.fillRect(ix,iy,iw,ih);
             }
 
-            // 離屏高斯模糊渲染連續無分層半透明彩虹光暈（從邊緣滑順漸隱至中心）
-            gCtx.clearRect(0,0,W,H);
-            gCtx.save();
-            gCtx.filter="blur(22px)";
-            gCtx.strokeStyle=makeRainbow(gCtx,W,H,S.angle);
-            gCtx.lineWidth=42;
-            rr(gCtx,ix+4,iy+4,iw-8,ih-8,52);
-            gCtx.stroke();
-            gCtx.restore();
+            // 2. 蘋果智慧（Apple Intelligence）單一段連續漸淡半透明彩虹框（無兩段分界，四邊纖細、四角順應大圓角）
+            const rbAlpha=P.rainbowOpacity/100;
+            if(rbAlpha>0.005){
+              const rainbow=makeRainbow(ctx,W,H,S.angle);
+              ctx.save();
+              ctx.strokeStyle=rainbow;
+              const layers=36;
+              for(let k=0;k<layers;k++){
+                const ratio=k/layers;
+                // 由邊緣向中心連續三次方平滑衰減至 0，完全消除兩段透明度感
+                const a=rbAlpha*0.18*Math.pow(1.0-ratio,2.6);
+                if(a<0.002)continue;
+                ctx.globalAlpha=a;
+                const inset=k*1.65;
+                ctx.lineWidth=3.6;
+                rr(ctx,ix+inset,iy+inset,iw-inset*2,ih-inset*2,Math.max(12,innerR-inset));
+                ctx.stroke();
+              }
+              ctx.restore();
+            }
 
+            // 3. 文字與折線圖整體套用可調透明度（預設 98% 不透明度 = 2% 透明度）
+            const contentAlpha=Math.max(0,Math.min(1,P.contentOpacity/100));
             ctx.save();
-            ctx.globalAlpha=0.52;
-            ctx.drawImage(glowC,0,0);
-            ctx.restore();
+            ctx.globalAlpha=contentAlpha;
 
-            // 3. 上半部（佔高度 50%）超大清晰字體四欄佈局，網速欄加寬避免與 CPU 碰撞
-            const topY=iy+12,topH=212,midY=topY+topH+8;
+            const darkTheme=(P.bgMode==="gray"&&S.isDark);
+            const primaryTx=darkTheme?"#f8fafc":"#0f172a";
+            const subTx=darkTheme?"#cbd5e1":"#334155";
+            const divCol=darkTheme?"rgba(255,255,255,.14)":"rgba(15,23,42,.12)";
+
+            // 上半部超大字體（再放大 1.5 倍 + 自動寬度適配防止文字裁切）
+            const topY=iy+12,topH=232,midY=topY+topH+6;
             const x1=ix+16,w1=186;
-            const x2=x1+w1,w2=316;
+            const x2=x1+w1,w2=312;
             const x3=x2+w2,w3=214;
-            const x4=x3+w3;
+            const x4=x3+w3,w4=(ix+iw-16)-x4;
 
-            ctx.strokeStyle="rgba(15,23,42,.12)";ctx.lineWidth=1.6;ctx.beginPath();
+            ctx.strokeStyle=divCol;ctx.lineWidth=1.6;ctx.beginPath();
             [x2,x3,x4].forEach(lx=>{ctx.moveTo(lx,topY+8);ctx.lineTo(lx,topY+topH-8)});
             ctx.moveTo(ix+18,midY);ctx.lineTo(ix+iw-18,midY);ctx.stroke();
 
             // 欄 1: RAM
-            const c1=x1+14;
-            ctx.fillStyle="#e11d64";ctx.font="800 28px -apple-system,sans-serif";ctx.fillText("RAM",c1,topY+34);
-            ctx.fillStyle="#0f172a";ctx.font="900 72px -apple-system,sans-serif";ctx.fillText(`${Math.round(S.ramPct)}%`,c1,topY+124);
-            ctx.fillStyle="#334155";ctx.font="800 30px -apple-system,sans-serif";ctx.fillText(`${S.ramUsed.toFixed(1)}/${S.ramTotal.toFixed(1)}G`,c1,topY+184);
+            const c1=x1+10;
+            ctx.fillStyle="#e11d64";fitText(ctx,"RAM",c1,topY+38,w1-16,38,"800");
+            ctx.fillStyle=primaryTx;fitText(ctx,`${Math.round(S.ramPct)}%`,c1,topY+144,w1-14,104,"900");
+            ctx.fillStyle=subTx;fitText(ctx,`${S.ramUsed.toFixed(1)}/${S.ramTotal.toFixed(1)}G`,c1,topY+210,w1-14,42,"800");
 
-            // 欄 2: ネットワーク（網速主字體與加總大幅放大）
-            const c2=x2+14;
-            ctx.fillStyle="#2563eb";ctx.font="800 28px -apple-system,sans-serif";ctx.fillText(t.netTitle,c2,topY+34);
-            ctx.fillStyle="#0f172a";ctx.font="900 48px -apple-system,sans-serif";ctx.fillText(`↑${S.upMB.toFixed(1)} ↓${S.downMB.toFixed(1)}`,c2,topY+120);
-            ctx.fillStyle="#9333ea";ctx.font="800 31px -apple-system,sans-serif";ctx.fillText(`Σ ${(S.upMB+S.downMB).toFixed(1)} MB/s`,c2,topY+184);
+            // 欄 2: ネットワーク
+            const c2=x2+10;
+            ctx.fillStyle="#2563eb";fitText(ctx,t.netTitle,c2,topY+38,w2-16,38,"800");
+            ctx.fillStyle=primaryTx;fitText(ctx,`↑${S.upMB.toFixed(1)} ↓${S.downMB.toFixed(1)}`,c2,topY+140,w2-14,70,"900");
+            ctx.fillStyle="#9333ea";fitText(ctx,`Σ ${(S.upMB+S.downMB).toFixed(1)} MB/s`,c2,topY+210,w2-14,44,"800");
 
-            // 欄 3: CPU（綠標題 + 放大灰副標 E/P）
-            const c3=x3+14;
-            ctx.fillStyle="#16a34a";ctx.font="800 28px -apple-system,sans-serif";ctx.fillText("CPU",c3,topY+34);
-            ctx.fillStyle="#0f172a";ctx.font="900 72px -apple-system,sans-serif";ctx.fillText(`${Math.round(S.totalCpu)}%`,c3,topY+124);
-            ctx.fillStyle="#475569";ctx.font="800 29px -apple-system,sans-serif";ctx.fillText(`E:${Math.round(S.eCpu)}% P:${Math.round(S.pCpu)}%`,c3,topY+184);
+            // 欄 3: CPU
+            const c3=x3+10;
+            ctx.fillStyle="#16a34a";fitText(ctx,"CPU",c3,topY+38,w3-16,38,"800");
+            ctx.fillStyle=primaryTx;fitText(ctx,`${Math.round(S.totalCpu)}%`,c3,topY+144,w3-14,104,"900");
+            ctx.fillStyle=subTx;fitText(ctx,`E:${Math.round(S.eCpu)}% P:${Math.round(S.pCpu)}%`,c3,topY+210,w3-14,40,"800");
 
-            // 欄 4: FPS + 呼吸閃爍點 + 大字體雙溫度
-            const c4=x4+14;
+            // 欄 4: FPS + 即時響應呼吸點 + 完整雙溫度（不再切掉 K）
+            const c4=x4+10;
             const tColors=["#16a34a","#d97706","#ea580c","#dc2626"];
             const tCol=tColors[S.thermalLevel]||"#16a34a";
-            ctx.fillStyle="#475569";ctx.font="800 28px -apple-system,sans-serif";ctx.fillText("FPS",c4,topY+34);
-            const pulseAlpha=0.35+0.65*(0.5+0.5*Math.sin(S.pulse));
-            const pulseR=8.0+2.0*Math.sin(S.pulse);
+            ctx.fillStyle=subTx;fitText(ctx,"FPS",c4,topY+38,w4-36,38,"800");
+            const pulseAlpha=0.32+0.68*(0.5+0.5*Math.sin(S.pulse));
+            const pulseR=9.0+2.4*Math.sin(S.pulse);
             ctx.save();
-            ctx.globalAlpha=pulseAlpha;
-            ctx.fillStyle=tCol;ctx.beginPath();ctx.arc(c4+72,topY+24,pulseR,0,Math.PI*2);ctx.fill();
+            ctx.globalAlpha=contentAlpha*pulseAlpha;
+            ctx.fillStyle=tCol;ctx.beginPath();ctx.arc(c4+92,topY+26,pulseR,0,Math.PI*2);ctx.fill();
             ctx.restore();
-            ctx.fillStyle="#0f172a";ctx.font="900 72px -apple-system,sans-serif";ctx.fillText(`${Math.round(S.fps)}`,c4,topY+124);
-            ctx.fillStyle=tCol;ctx.font="800 25px -apple-system,sans-serif";ctx.fillText(`${S.tempC.toFixed(1)}°C / ${S.tempK.toFixed(1)}K`,c4,topY+184);
+            ctx.fillStyle=primaryTx;fitText(ctx,`${Math.round(S.fps)}`,c4,topY+144,w4-14,104,"900");
+            ctx.fillStyle=tCol;fitText(ctx,`${S.tempC.toFixed(1)}°C / ${S.tempK.toFixed(1)}K`,c4,topY+210,w4-12,35,"800");
 
-            // 4. 下半部（保留 PiP 視窗約一半高度）半透明卡底雙折線圖
-            const cy2=midY+10,ch=ih-(cy2-iy)-14,hw=(iw-44)/2;
+            // 4. 下半部半透明卡底雙折線圖（字體同步放大 1.5 倍）
+            const cy2=midY+8,ch=ih-(cy2-iy)-14,hw=(iw-44)/2;
             const L={x:ix+16,y:cy2,w:hw,h:ch},R={x:ix+16+hw+12,y:cy2,w:hw,h:ch};
+            const cardA=P.chartCardOpacity/100;
+            const cardFill=darkTheme?`rgba(30,41,59,${cardA})`:`rgba(255,255,255,${cardA})`;
 
-            // 左圖：60秒 ネットワーク（半透明卡底 + 三線獨立縮放 + 頂層 Σ加總）
-            rr(ctx,L.x,L.y,L.w,L.h,22);ctx.fillStyle="rgba(255,255,255,.56)";ctx.fill();
-            ctx.fillStyle="#0f172a";ctx.font="800 20px -apple-system,sans-serif";ctx.fillText(t.netChart,L.x+14,L.y+25);
-            ctx.font="800 17px -apple-system,sans-serif";
-            ctx.fillStyle="#2563eb";ctx.fillText(t.upLeg,L.x+14,L.y+48);
-            ctx.fillStyle="#16a34a";ctx.fillText(t.dnLeg,L.x+116,L.y+48);
-            ctx.fillStyle="#9333ea";ctx.fillText(t.sumLeg,L.x+218,L.y+48);
+            // 左圖：60秒 ネットワーク
+            rr(ctx,L.x,L.y,L.w,L.h,Math.max(18,innerR*0.42));ctx.fillStyle=cardFill;ctx.fill();
+            ctx.fillStyle=primaryTx;fitText(ctx,t.netChart,L.x+14,L.y+30,L.w-28,28,"800");
+            ctx.fillStyle="#2563eb";fitText(ctx,t.upLeg,L.x+14,L.y+60,115,24,"800");
+            ctx.fillStyle="#16a34a";fitText(ctx,t.dnLeg,L.x+134,L.y+60,115,24,"800");
+            ctx.fillStyle="#9333ea";fitText(ctx,t.sumLeg,L.x+254,L.y+60,125,24,"800");
 
-            const lp={x:L.x+14,y:L.y+58,w:L.w-28,h:L.h-68};
-            ctx.strokeStyle="rgba(15,23,42,.08)";ctx.lineWidth=1.2;ctx.beginPath();
+            const lp={x:L.x+14,y:L.y+72,w:L.w-28,h:L.h-82};
+            ctx.strokeStyle=divCol;ctx.lineWidth=1.2;ctx.beginPath();
             for(let k=0;k<=2;k++){const gy=lp.y+(lp.h*k)/2;ctx.moveTo(lp.x,gy);ctx.lineTo(lp.x+lp.w,gy)}
             ctx.stroke();
 
             const mxUp=Math.max(0.2,...S.upH)*1.12;
             const mxDn=Math.max(0.2,...S.dnH)*1.12;
             const mxSum=Math.max(0.2,...S.sumH)*1.12;
-            line(ctx,lp,S.dnH,mxDn,"#16a34a",3.4,null,null);
-            line(ctx,lp,S.upH,mxUp,"#2563eb",3.4,null,null);
-            line(ctx,lp,S.sumH,mxSum,"#9333ea",3.0,[8,5],null);
+            line(ctx,lp,S.dnH,mxDn,"#16a34a",3.6,null,null);
+            line(ctx,lp,S.upH,mxUp,"#2563eb",3.6,null,null);
+            line(ctx,lp,S.sumH,mxSum,"#9333ea",3.2,[8,5],null);
 
-            // 右圖：60秒 CPU（半透明卡底 + 藍色全部 + 線下半透明漸層）
-            rr(ctx,R.x,R.y,R.w,R.h,22);ctx.fillStyle="rgba(255,255,255,.56)";ctx.fill();
-            ctx.fillStyle="#0f172a";ctx.font="800 20px -apple-system,sans-serif";ctx.fillText(t.cpuChart,R.x+14,R.y+25);
-            ctx.fillStyle="#475569";ctx.font="700 16px -apple-system,sans-serif";ctx.fillText("0~100%",R.x+R.w-82,R.y+25);
-            ctx.font="800 17px -apple-system,sans-serif";
-            ctx.fillStyle="#2563eb";ctx.fillText(t.allLeg,R.x+14,R.y+48);
-            ctx.fillStyle="#16a34a";ctx.fillText(`●${S.eCount}${t.eLeg}`,R.x+96,R.y+48);
-            ctx.fillStyle="#e11d48";ctx.fillText(`●${S.pCount}${t.pLeg}`,R.x+202,R.y+48);
+            // 右圖：60秒 CPU
+            rr(ctx,R.x,R.y,R.w,R.h,Math.max(18,innerR*0.42));ctx.fillStyle=cardFill;ctx.fill();
+            ctx.fillStyle=primaryTx;fitText(ctx,t.cpuChart,R.x+14,R.y+30,R.w-120,28,"800");
+            ctx.fillStyle=subTx;fitText(ctx,"0~100%",R.x+R.w-102,R.y+30,90,22,"700");
+            ctx.fillStyle="#2563eb";fitText(ctx,t.allLeg,R.x+14,R.y+60,105,24,"800");
+            ctx.fillStyle="#16a34a";fitText(ctx,`●${S.eCount}${t.eLeg}`,R.x+118,R.y+60,130,24,"800");
+            ctx.fillStyle="#e11d48";fitText(ctx,`●${S.pCount}${t.pLeg}`,R.x+252,R.y+60,135,24,"800");
 
-            const rp={x:R.x+14,y:R.y+58,w:R.w-28,h:R.h-68};
-            ctx.strokeStyle="rgba(15,23,42,.08)";ctx.lineWidth=1.2;ctx.beginPath();
+            const rp={x:R.x+14,y:R.y+72,w:R.w-28,h:R.h-82};
+            ctx.strokeStyle=divCol;ctx.lineWidth=1.2;ctx.beginPath();
             for(let k=0;k<=2;k++){const gy=rp.y+(rp.h*k)/2;ctx.moveTo(rp.x,gy);ctx.lineTo(rp.x+rp.w,gy)}
             ctx.stroke();
 
             const cpuBlueFill=ctx.createLinearGradient(0,rp.y,0,rp.y+rp.h);
-            cpuBlueFill.addColorStop(0,"rgba(37,99,235,0.32)");
+            cpuBlueFill.addColorStop(0,"rgba(37,99,235,0.34)");
             cpuBlueFill.addColorStop(1,"rgba(37,99,235,0.03)");
 
-            line(ctx,rp,S.cAll,100,"#2563eb",3.6,null,cpuBlueFill);
-            line(ctx,rp,S.cE,100,"#16a34a",3.0,null,null);
-            line(ctx,rp,S.cP,100,"#e11d48",3.0,null,null);
+            line(ctx,rp,S.cAll,100,"#2563eb",3.8,null,cpuBlueFill);
+            line(ctx,rp,S.cE,100,"#16a34a",3.2,null,null);
+            line(ctx,rp,S.cP,100,"#e11d48",3.2,null,null);
 
-            ctx.restore();
+            ctx.restore(); // 結束文字與折線圖透明度區塊
+            ctx.restore(); // 結束主卡圓角裁切
             if(videoTrack&&typeof videoTrack.requestFrame==="function"){try{videoTrack.requestFrame()}catch(_){}}
           }
 
-          applyLang(detectLang());
+          // 啟動時恢復所有記憶偏好設定
+          syncSlidersUI();
+          applyLang(P.lang);
+          applyBgMode(P.bgMode);
+          setMode(P.mode);
+
           window.nativeTick=draw;
           draw();
-          setInterval(draw,75);
+          setInterval(draw,55);
 
           const vid=document.getElementById("pipVideo"),hero=document.getElementById("heroBtn");let bound=false;
           function bind(){
             if(!bound&&cv.captureStream){
-              const stream=cv.captureStream(15);
+              const stream=cv.captureStream(20);
               videoTrack=stream.getVideoTracks?.()[0]||null;
               vid.srcObject=stream;
               bound=true;
@@ -979,7 +1289,7 @@ jobs:
 
           function syncPip(a){
             S.pipActive=a;
-            const t=I18N[S.lang];
+            const t=I18N[P.lang];
             hero.textContent=a?t.heroActive:t.heroIdle;
           }
           vid.addEventListener("enterpictureinpicture",()=>syncPip(true));
@@ -987,7 +1297,7 @@ jobs:
           vid.addEventListener("webkitpresentationmodechanged",()=>syncPip(vid.webkitPresentationMode==="picture-in-picture"));
 
           async function enterPiPFlow(){
-            if(S.mode==="paused")setMode("dual");
+            if(P.mode==="paused")setMode("dual");
             bind();try{await vid.play()}catch(_){}
             try{
               if(vid.webkitPresentationMode==="picture-in-picture"||document.pictureInPictureElement)return;
@@ -1045,7 +1355,6 @@ jobs:
           def make_png(size):
               w = h = size
               s = float(size)
-              # 抽象彩色幾何空間：深邃星雲底 + 多層透視稜鏡切面 + 發光幾何球與網格線
               poly1 = [(0.08*s, 0.22*s), (0.58*s, 0.06*s), (0.76*s, 0.48*s), (0.24*s, 0.66*s)]
               poly2 = [(0.34*s, 0.30*s), (0.92*s, 0.18*s), (0.86*s, 0.78*s), (0.42*s, 0.84*s)]
               poly3 = [(0.14*s, 0.56*s), (0.64*s, 0.44*s), (0.74*s, 0.92*s), (0.18*s, 0.90*s)]
@@ -1057,36 +1366,30 @@ jobs:
                   row = bytearray([0])
                   for x in range(w):
                       nx = x / s
-                      # 空間漸層底色
                       r = 16.0 + 38.0 * nx + 24.0 * ny
                       g = 22.0 + 34.0 * (1.0 - nx) + 48.0 * ny
                       b = 58.0 + 95.0 * (1.0 - ny) + 55.0 * nx
 
-                      # 幾何切面 1：洋紅到珊瑚橘
                       if in_poly(x, y, poly1):
                           r = r * 0.35 + (248.0 - 40.0 * ny) * 0.65
                           g = g * 0.35 + (68.0 + 95.0 * nx) * 0.65
                           b = b * 0.35 + (142.0 + 60.0 * (1.0 - nx)) * 0.65
 
-                      # 幾何切面 2：青藍到電光紫
                       if in_poly(x, y, poly2):
                           r = r * 0.38 + (56.0 + 115.0 * ny) * 0.62
                           g = g * 0.38 + (182.0 - 65.0 * ny) * 0.62
                           b = b * 0.38 + (252.0 - 20.0 * nx) * 0.62
 
-                      # 幾何切面 3：翡翠綠到暖金黃
                       if in_poly(x, y, poly3):
                           r = r * 0.40 + (48.0 + 195.0 * nx) * 0.60
                           g = g * 0.40 + (218.0 - 15.0 * ny) * 0.60
                           b = b * 0.40 + (156.0 - 95.0 * nx) * 0.60
 
-                      # 中心懸浮半透明白金稜鏡三角
                       if in_poly(x, y, tri):
                           r = r * 0.68 + 255.0 * 0.32
                           g = g * 0.68 + 250.0 * 0.32
                           b = b * 0.68 + 245.0 * 0.32
 
-                      # 空間透視發光球體與對角光束
                       d_orb = math.hypot(nx - 0.64, ny - 0.34)
                       if d_orb < 0.16:
                           glow = math.pow(1.0 - d_orb / 0.16, 1.8)
