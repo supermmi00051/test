@@ -636,6 +636,19 @@ jobs:
                       presentPhotoPicker()
                   } else if action == "clearSavedMedia" {
                       try? FileManager.default.removeItem(at: LocalMediaSchemeHandler.mediaDir)
+                  } else if action == "hardReset" {
+                      performHardReset()
+                  }
+              }
+
+              private func performHardReset() {
+                  try? FileManager.default.removeItem(at: LocalMediaSchemeHandler.mediaDir)
+                  let types = WKWebsiteDataStore.allWebsiteDataTypes()
+                  WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: .distantPast) { [weak self] in
+                      DispatchQueue.main.async {
+                          self?.isLoaded = false
+                          self?.webView?.loadHTMLString(HudWebView.html, baseURL: URL(string: "https://localhost/"))
+                      }
                   }
               }
 
@@ -657,6 +670,10 @@ jobs:
 
               func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
                   picker.dismiss(animated: true)
+                  DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                      SilentAudioKeeper.shared.start()
+                      self.webView?.evaluateJavaScript("window.keepPiPAlive&&window.keepPiPAlive();", completionHandler: nil)
+                  }
                   guard let provider = results.first?.itemProvider else { return }
                   let dir = LocalMediaSchemeHandler.mediaDir
                   let stamp = Int(Date().timeIntervalSince1970)
@@ -717,7 +734,7 @@ jobs:
 
               func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
                   isLoaded = false
-                  webView.reload()
+                  webView.loadHTMLString(HudWebView.html, baseURL: URL(string: "https://localhost/"))
               }
           }
 
@@ -774,7 +791,8 @@ jobs:
           .pill{background:var(--pill-bg);border:1.5px solid var(--pill-bd);border-radius:11px;padding:9px 4px;font-size:13.5px;font-weight:700;color:var(--pill-tx);text-align:center;box-shadow:0 2px 8px rgba(0,0,0,.06)}
           .pill.active{border-color:#2563eb;color:#2563eb;box-shadow:0 3px 12px rgba(37,99,235,.22)}
           body.dark-ui .pill.active{border-color:#60a5fa;color:#60a5fa}
-          .stage{position:relative;width:100%;border-radius:42px;overflow:hidden;box-shadow:0 12px 28px rgba(10,20,40,.26)}
+          .pill.danger{color:#dc2626;border-color:rgba(220,38,38,.35)}
+          .stage{position:relative;width:100%;border-radius:36px;overflow:hidden;box-shadow:0 12px 28px rgba(10,20,40,.26)}
           #hudCanvas{display:block;width:100%;height:auto}
           #pipVideo{position:absolute;inset:0;width:100%;height:100%;opacity:.02;pointer-events:none;object-fit:fill}
           .card{background:var(--card-bg);border:1px solid var(--pill-bd);border-radius:16px;padding:12px 14px;display:flex;flex-direction:column;gap:7px;box-shadow:0 4px 16px rgba(0,0,0,.08)}
@@ -788,7 +806,7 @@ jobs:
           .s-lbl{display:flex;justify-content:space-between;font-size:13px;font-weight:700;color:var(--text-sub)}
           .s-lbl span:last-child{color:#3b82f6;font-variant-numeric:tabular-nums}
           input[type=range]{width:100%;accent-color:#2563eb;height:6px;border-radius:4px}
-          .s-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:2px}
+          .s-actions{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin-top:2px}
           </style></head><body>
           <canvas id="bgCanvas"></canvas><img id="bgImage" alt=""/><video id="bgVideo" playsinline webkit-playsinline muted loop autoplay></video>
           <div class="wrap">
@@ -822,6 +840,7 @@ jobs:
               <div class="s-actions">
                 <button class="pill" id="btnResetPrefs"></button>
                 <button class="pill" id="btnClearMedia"></button>
+                <button class="pill danger" id="btnHardReset"></button>
               </div>
             </div>
 
@@ -852,7 +871,7 @@ jobs:
             </div>
           </div>
           <script>
-          const STORE_KEY="perfhud_prefs_v6";
+          const STORE_KEY="perfhud_prefs_v7";
           const DEFAULT_PREFS={
             lang:"",
             mode:"paused",
@@ -865,16 +884,38 @@ jobs:
             chartCardOpacity:54
           };
 
+          function clampNum(v,min,max,def){
+            const n=Number(v);
+            return Number.isFinite(n)?Math.max(min,Math.min(max,n)):def;
+          }
+
           function loadPrefs(){
             try{
               const raw=localStorage.getItem(STORE_KEY);
-              if(raw)return Object.assign({},DEFAULT_PREFS,JSON.parse(raw));
+              if(raw){
+                const d=JSON.parse(raw);
+                return {
+                  lang:typeof d.lang==="string"?d.lang:"",
+                  mode:["dual","upload","download","paused"].includes(d.mode)?d.mode:"paused",
+                  bgMode:["gray","rain","media"].includes(d.bgMode)?d.bgMode:"gray",
+                  customUrl:typeof d.customUrl==="string"?d.customUrl:"",
+                  contentOpacity:clampNum(d.contentOpacity,0,100,98),
+                  rainbowOpacity:clampNum(d.rainbowOpacity,0,100,92),
+                  rainbowSpeed:clampNum(d.rainbowSpeed,0,100,42),
+                  cornerRadius:clampNum(d.cornerRadius,0,100,78),
+                  chartCardOpacity:clampNum(d.chartCardOpacity,0,100,54)
+                };
+              }
             }catch(_){}
             return Object.assign({},DEFAULT_PREFS);
           }
           const P=loadPrefs();
+          let saveTimer=null;
           function savePrefs(){
-            try{localStorage.setItem(STORE_KEY,JSON.stringify(P))}catch(_){}
+            if(saveTimer)clearTimeout(saveTimer);
+            saveTimer=setTimeout(()=>{
+              try{localStorage.setItem(STORE_KEY,JSON.stringify(P))}catch(_){}
+            },220);
           }
 
           const I18N={
@@ -890,6 +931,7 @@ jobs:
               lblChartCardAlpha:"折線圖卡底不透明度",
               btnResetPrefs:"恢復預設參數",
               btnClearMedia:"清除已存背景",
+              btnHardReset:"修復重置重載",
               dual:"雙向全開",upload:"僅上傳",download:"僅下載",paused:"暫停測速",
               bgGray:"漸層灰背景",bgRain:"動態雨景",bgMedia:"匯入照片/影片",
               srcPrefix:"數據來源：iOS Mach 核心硬體直讀",
@@ -910,7 +952,8 @@ jobs:
               lblCornerRadius:"Corner Radius (iOS 27.3 PiP Match)",
               lblChartCardAlpha:"Chart Card Opacity",
               btnResetPrefs:"Reset Defaults",
-              btnClearMedia:"Clear Saved Media",
+              btnClearMedia:"Clear Media",
+              btnHardReset:"Repair & Reload",
               dual:"Dual Full",upload:"Upload Only",download:"Download Only",paused:"Pause Test",
               bgGray:"Gradient Gray",bgRain:"Dynamic Rain",bgMedia:"Import Photo/Video",
               srcPrefix:"Source: iOS Mach Kernel Hardware Telemetry",
@@ -931,7 +974,8 @@ jobs:
               lblCornerRadius:"四隅の角丸半径（iOS 27.3 PiP対応）",
               lblChartCardAlpha:"グラフ背景カードの不透明度",
               btnResetPrefs:"初期値に戻す",
-              btnClearMedia:"保存済み背景を削除",
+              btnClearMedia:"背景を削除",
+              btnHardReset:"修復リセット",
               dual:"双方向全開",upload:"上りのみ",download:"下りのみ",paused:"計測一時停止",
               bgGray:"グラデグレー",bgRain:"動的雨景色",bgMedia:"写真/動画を読込",
               srcPrefix:"データ元：iOS Mach カーネル直接読み取り",
@@ -974,8 +1018,6 @@ jobs:
             document.getElementById("valCornerRadius").textContent=`${P.cornerRadius}%`;
             document.getElementById("rngChartCardAlpha").value=P.chartCardOpacity;
             document.getElementById("valChartCardAlpha").textContent=`${P.chartCardOpacity}%`;
-            const cssRadius=Math.round(18+(P.cornerRadius/100)*34);
-            document.getElementById("stageBox").style.borderRadius=`${cssRadius}px`;
           }
 
           function applyLang(l){
@@ -993,6 +1035,7 @@ jobs:
             document.getElementById("lblChartCardAlpha").textContent=t.lblChartCardAlpha;
             document.getElementById("btnResetPrefs").textContent=t.btnResetPrefs;
             document.getElementById("btnClearMedia").textContent=t.btnClearMedia;
+            document.getElementById("btnHardReset").textContent=t.btnHardReset;
             document.querySelector('[data-mode="dual"]').textContent=t.dual;
             document.querySelector('[data-mode="upload"]').textContent=t.upload;
             document.querySelector('[data-mode="download"]').textContent=t.download;
@@ -1076,6 +1119,13 @@ jobs:
             bgCtx.stroke();
           }
 
+          const vid=document.getElementById("pipVideo"),hero=document.getElementById("heroBtn");
+          window.keepPiPAlive=()=>{
+            if(vid.srcObject&&vid.paused){
+              vid.play().catch(()=>{});
+            }
+          };
+
           function applyBgMode(t){
             P.bgMode=t;savePrefs();
             bgRow.querySelectorAll(".pill").forEach(x=>x.classList.toggle("active",x.dataset.bg===t));
@@ -1086,6 +1136,7 @@ jobs:
               if(S.mediaType==="video"){bgImg.style.display="none";bgVid.style.display="block";bgVid.play().catch(()=>{})}
               else if(S.mediaType==="image"){bgVid.style.display="none";bgImg.style.display="block"}
             }
+            window.keepPiPAlive();
           }
 
           bgRow.onclick=e=>{
@@ -1103,6 +1154,11 @@ jobs:
             applyBgMode("gray");
           };
 
+          document.getElementById("btnHardReset").onclick=()=>{
+            try{localStorage.clear()}catch(_){}
+            bridge({action:"hardReset"});
+          };
+
           window.onNativeMediaLoaded=(fileUrl,type)=>{
             S.mediaType=type;
             if(type==="video"){
@@ -1116,10 +1172,21 @@ jobs:
               bgImg.style.display="block";
             }
             applyBgMode("media");
+            setTimeout(()=>window.keepPiPAlive(),100);
           };
 
           const cv=document.getElementById("hudCanvas"),ctx=cv.getContext("2d");
-          let videoTrack=null;
+          let videoTrack=null,bound=false;
+
+          function ensureStreamBound(){
+            if(!bound&&cv.captureStream){
+              // 使用 0fps 手動精準推流模式，完全由每次繪圖結束時 requestFrame() 觸發，杜絕滑桿操作時 WebKit 編碼器阻塞凍結
+              const stream=cv.captureStream(0);
+              videoTrack=stream.getVideoTracks?.()[0]||null;
+              vid.srcObject=stream;
+              bound=true;
+            }
+          }
 
           function rr(c,x,y,w,h,r){
             const mr=Math.min(r,w/2,h/2);
@@ -1176,7 +1243,12 @@ jobs:
             c.restore();
           }
 
+          let lastDrawTime=0;
           function draw(){
+            const now=performance.now();
+            if(now-lastDrawTime<45)return;
+            lastDrawTime=now;
+
             const W=cv.width,H=cv.height;
             const t=I18N[P.lang];
             const speedStep=(P.rainbowSpeed/100)*0.32;
@@ -1186,9 +1258,12 @@ jobs:
             if(P.bgMode==="media"&&S.mediaType==="video"&&bgVid.paused){
               bgVid.play().catch(()=>{});
             }
+            if(S.pipActive&&vid.paused){
+              vid.play().catch(()=>{});
+            }
             stepRainScreen();
 
-            // 1. 全畫布鋪滿不透明背景（消除四角外露黑底，圓角僅控制彩虹光暈曲率與外框邊界）
+            // 1. 全畫布鋪滿不透明背景（消除四角外露黑底）
             if(P.bgMode==="rain"){
               const rg=ctx.createLinearGradient(0,0,0,H);
               if(S.isDark){rg.addColorStop(0,"#1e293b");rg.addColorStop(1,"#334155")}
@@ -1222,25 +1297,24 @@ jobs:
               ctx.fillStyle=gg;ctx.fillRect(0,0,W,H);
             }
 
-            // 2. 蘋果智慧單一段連續漸淡半透明彩虹框（加厚邊框與四角飽滿圓角光暈，四邊纖細柔順）
+            // 2. 蘋果智慧單一段連續漸淡半透明彩虹框（加厚邊框與四角飽滿圓角光暈）
             const innerR=36+(P.cornerRadius/100)*98;
             const rbAlpha=P.rainbowOpacity/100;
             if(rbAlpha>0.005){
               const rainbow=makeRainbow(ctx,W,H,S.angle);
               ctx.save();
               ctx.strokeStyle=rainbow;
-              const layers=32;
+              const layers=28;
               for(let k=0;k<layers;k++){
                 const ratio=k/layers;
-                const a=rbAlpha*0.30*Math.pow(1.0-ratio,2.05);
+                const a=rbAlpha*0.32*Math.pow(1.0-ratio,2.0);
                 if(a<0.002)continue;
                 ctx.globalAlpha=a;
-                const inset=k*2.6;
-                ctx.lineWidth=7.5;
+                const inset=k*2.9;
+                ctx.lineWidth=8.0;
                 rr(ctx,inset,inset,W-inset*2,H-inset*2,Math.max(14,innerR-inset*0.72));
                 ctx.stroke();
               }
-              // 四個圓角額外補強徑向弧度光暈，讓圓角飽滿厚實
               const cornerPads=[
                 {cx:innerR*0.78,cy:innerR*0.78,sa:Math.PI,ea:Math.PI*1.5},
                 {cx:W-innerR*0.78,cy:innerR*0.78,sa:Math.PI*1.5,ea:Math.PI*2},
@@ -1248,19 +1322,19 @@ jobs:
                 {cx:innerR*0.78,cy:H-innerR*0.78,sa:Math.PI*0.5,ea:Math.PI}
               ];
               for(const cp of cornerPads){
-                for(let j=0;j<10;j++){
-                  const jr=j/10;
-                  ctx.globalAlpha=rbAlpha*0.18*Math.pow(1.0-jr,1.8);
-                  ctx.lineWidth=11;
+                for(let j=0;j<8;j++){
+                  const jr=j/8;
+                  ctx.globalAlpha=rbAlpha*0.20*Math.pow(1.0-jr,1.8);
+                  ctx.lineWidth=12;
                   ctx.beginPath();
-                  ctx.arc(cp.cx,cp.cy,Math.max(10,innerR*0.78-j*4.2),cp.sa,cp.ea);
+                  ctx.arc(cp.cx,cp.cy,Math.max(10,innerR*0.78-j*4.8),cp.sa,cp.ea);
                   ctx.stroke();
                 }
               }
               ctx.restore();
             }
 
-            // 3. 文字與折線圖整體套用可調透明度（預設 98% 不透明度 = 2% 透明度）
+            // 3. 文字與折線圖整體套用可調透明度
             const contentAlpha=Math.max(0,Math.min(1,P.contentOpacity/100));
             ctx.save();
             ctx.globalAlpha=contentAlpha;
@@ -1361,41 +1435,45 @@ jobs:
             line(ctx,rp,S.cP,100,"#e11d48",3.2,null,null);
 
             ctx.restore();
-            if(videoTrack&&typeof videoTrack.requestFrame==="function"){try{videoTrack.requestFrame()}catch(_){}}
+            if(videoTrack&&typeof videoTrack.requestFrame==="function"){
+              try{videoTrack.requestFrame()}catch(_){}
+            }
           }
 
           syncSlidersUI();
           applyLang(P.lang);
           applyBgMode(P.bgMode);
           setMode(P.mode);
+          ensureStreamBound();
 
           window.nativeTick=draw;
           draw();
           setInterval(draw,65);
-
-          const vid=document.getElementById("pipVideo"),hero=document.getElementById("heroBtn");let bound=false;
-          function bind(){
-            if(!bound&&cv.captureStream){
-              const stream=cv.captureStream(20);
-              videoTrack=stream.getVideoTracks?.()[0]||null;
-              vid.srcObject=stream;
-              bound=true;
-            }
-          }
-          bind();
 
           function syncPip(a){
             S.pipActive=a;
             const t=I18N[P.lang];
             hero.textContent=a?t.heroActive:t.heroIdle;
           }
-          vid.addEventListener("enterpictureinpicture",()=>syncPip(true));
+          vid.addEventListener("enterpictureinpicture",()=>{syncPip(true);vid.play().catch(()=>{})});
           vid.addEventListener("leavepictureinpicture",()=>syncPip(false));
-          vid.addEventListener("webkitpresentationmodechanged",()=>syncPip(vid.webkitPresentationMode==="picture-in-picture"));
+          vid.addEventListener("webkitpresentationmodechanged",()=>{
+            const isPip=vid.webkitPresentationMode==="picture-in-picture";
+            syncPip(isPip);
+            if(isPip)vid.play().catch(()=>{});
+          });
+          vid.addEventListener("pause",()=>{
+            if(S.pipActive)vid.play().catch(()=>{});
+          });
+          vid.addEventListener("stalled",()=>{
+            if(S.pipActive)vid.play().catch(()=>{});
+          });
 
           async function enterPiPFlow(){
             if(P.mode==="paused")setMode("dual");
-            bind();try{await vid.play()}catch(_){}
+            ensureStreamBound();
+            draw();
+            try{await vid.play()}catch(_){}
             try{
               if(vid.webkitPresentationMode==="picture-in-picture"||document.pictureInPictureElement)return;
               if(vid.requestPictureInPicture)await vid.requestPictureInPicture();
