@@ -283,7 +283,7 @@ jobs:
                   sampleTimer = t
 
                   renderTimer?.invalidate()
-                  let rt = Timer(timeInterval: 0.055, repeats: true) { [weak self] _ in
+                  let rt = Timer(timeInterval: 0.065, repeats: true) { [weak self] _ in
                       self?.onRenderTick?()
                   }
                   RunLoop.main.add(rt, forMode: .common)
@@ -307,7 +307,6 @@ jobs:
                   let elapsed = ts - windowStartTimestamp
                   if elapsed >= 0.16 {
                       let avgFps = Double(frameCounter) / elapsed
-                      // 偵測單幀卡頓掉幀（若某幀耗時過長，即時拉低反映真實掉幀）
                       let worstFps = maxFrameDelta > 0 ? (1.0 / maxFrameDelta) : avgFps
                       let blended = min(avgFps, avgFps * 0.65 + worstFps * 0.35)
                       let clamped = max(1.0, min(Double(maxRefreshRate), blended))
@@ -507,18 +506,89 @@ jobs:
           import WebKit
           import UIKit
 
-          final class WebCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, UIDocumentPickerDelegate {
-              let monitor = SystemMonitor()
-              let speedEngine = SpeedEngine()
-              weak var webView: WKWebView?
-              private var isLoaded = false
-
-              private var mediaDir: URL {
+          final class LocalMediaSchemeHandler: NSObject, WKURLSchemeHandler {
+              static var mediaDir: URL {
                   let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
                   let dir = docs.appendingPathComponent("SavedMedia", isDirectory: true)
                   try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                   return dir
               }
+
+              func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
+                  guard let url = urlSchemeTask.request.url else {
+                      urlSchemeTask.didFailWithError(NSError(domain: "PerfHUD", code: 404))
+                      return
+                  }
+                  let fileName = url.lastPathComponent
+                  let fileURL = Self.mediaDir.appendingPathComponent(fileName)
+                  guard let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+                        let fileSize = attrs[.size] as? Int64,
+                        let handle = try? FileHandle(forReadingFrom: fileURL) else {
+                      urlSchemeTask.didFailWithError(NSError(domain: "PerfHUD", code: 404))
+                      return
+                  }
+                  defer { try? handle.close() }
+
+                  let mime = mimeType(for: fileURL.pathExtension.lowercased())
+                  var startOffset: Int64 = 0
+                  var endOffset: Int64 = max(0, fileSize - 1)
+                  var isRange = false
+
+                  if let rangeHeader = urlSchemeTask.request.value(forHTTPHeaderField: "Range"),
+                     rangeHeader.hasPrefix("bytes=") {
+                      let parts = rangeHeader.dropFirst(6).split(separator: "-", omittingEmptySubsequences: false)
+                      if let s = Int64(parts[0]) {
+                          startOffset = min(s, endOffset)
+                          if parts.count > 1, let e = Int64(parts[1]) {
+                              endOffset = min(e, endOffset)
+                          }
+                          isRange = true
+                      }
+                  }
+
+                  let length = max(0, endOffset - startOffset + 1)
+                  try? handle.seek(toOffset: UInt64(startOffset))
+                  let chunk = (try? handle.read(upToCount: Int(length))) ?? Data()
+
+                  var headers: [String: String] = [
+                      "Content-Type": mime,
+                      "Content-Length": "\(chunk.count)",
+                      "Accept-Ranges": "bytes",
+                      "Access-Control-Allow-Origin": "*"
+                  ]
+                  let statusCode = isRange ? 206 : 200
+                  if isRange {
+                      headers["Content-Range"] = "bytes \(startOffset)-\(endOffset)/\(fileSize)"
+                  }
+
+                  if let resp = HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: "HTTP/1.1", headerFields: headers) {
+                      urlSchemeTask.didReceive(resp)
+                      urlSchemeTask.didReceive(chunk)
+                      urlSchemeTask.didFinish()
+                  }
+              }
+
+              func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {}
+
+              private func mimeType(for ext: String) -> String {
+                  switch ext {
+                  case "mp4", "m4v": return "video/mp4"
+                  case "mov": return "video/quicktime"
+                  case "webm": return "video/webm"
+                  case "png": return "image/png"
+                  case "gif": return "image/gif"
+                  case "webp": return "image/webp"
+                  case "heic": return "image/heic"
+                  default: return "image/jpeg"
+                  }
+              }
+          }
+
+          final class WebCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, UIDocumentPickerDelegate {
+              let monitor = SystemMonitor()
+              let speedEngine = SpeedEngine()
+              weak var webView: WKWebView?
+              private var isLoaded = false
 
               override init() {
                   super.init()
@@ -563,7 +633,7 @@ jobs:
                   } else if action == "pickMedia" {
                       presentMediaPicker()
                   } else if action == "clearSavedMedia" {
-                      try? FileManager.default.removeItem(at: mediaDir)
+                      try? FileManager.default.removeItem(at: LocalMediaSchemeHandler.mediaDir)
                   }
               }
 
@@ -582,9 +652,12 @@ jobs:
 
               func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
                   guard let src = urls.first else { return }
-                  try? FileManager.default.removeItem(at: mediaDir)
-                  let ext = src.pathExtension.lowercased().isEmpty ? "dat" : src.pathExtension.lowercased()
-                  let dst = mediaDir.appendingPathComponent("custom_bg.\(ext)")
+                  let dir = LocalMediaSchemeHandler.mediaDir
+                  try? FileManager.default.removeItem(at: dir)
+                  _ = LocalMediaSchemeHandler.mediaDir
+                  let ext = src.pathExtension.lowercased().isEmpty ? "jpg" : src.pathExtension.lowercased()
+                  let stamp = Int(Date().timeIntervalSince1970)
+                  let dst = dir.appendingPathComponent("custom_\(stamp).\(ext)")
                   do {
                       try FileManager.default.copyItem(at: src, to: dst)
                       notifySavedMedia(fileURL: dst)
@@ -592,8 +665,9 @@ jobs:
               }
 
               private func restoreSavedMediaIfExists() {
-                  guard let files = try? FileManager.default.contentsOfDirectory(at: mediaDir, includingPropertiesForKeys: nil),
-                        let first = files.first(where: { $0.lastPathComponent.hasPrefix("custom_bg.") }) else { return }
+                  let dir = LocalMediaSchemeHandler.mediaDir
+                  guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil),
+                        let first = files.first(where: { $0.lastPathComponent.hasPrefix("custom_") }) else { return }
                   notifySavedMedia(fileURL: first)
               }
 
@@ -601,9 +675,9 @@ jobs:
                   let ext = fileURL.pathExtension.lowercased()
                   let videoExts = ["mp4", "mov", "m4v", "webm", "avi"]
                   let type = videoExts.contains(ext) ? "video" : "image"
-                  let escaped = fileURL.absoluteString.replacingOccurrences(of: "'", with: "\\'")
+                  let schemeURL = "perfhud-media://local/\(fileURL.lastPathComponent)"
                   DispatchQueue.main.async {
-                      self.webView?.evaluateJavaScript("window.onNativeMediaLoaded&&window.onNativeMediaLoaded('\(escaped)','\(type)');", completionHandler: nil)
+                      self.webView?.evaluateJavaScript("window.onNativeMediaLoaded&&window.onNativeMediaLoaded('\(schemeURL)','\(type)');", completionHandler: nil)
                   }
               }
 
@@ -636,7 +710,7 @@ jobs:
                   cfg.allowsInlineMediaPlayback = true
                   cfg.allowsPictureInPictureMediaPlayback = true
                   cfg.mediaTypesRequiringUserActionForPlayback = []
-                  cfg.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
+                  cfg.setURLSchemeHandler(LocalMediaSchemeHandler(), forURLScheme: "perfhud-media")
 
                   let wv = WKWebView(frame: .zero, configuration: cfg)
                   wv.navigationDelegate = context.coordinator
@@ -644,11 +718,7 @@ jobs:
                   wv.backgroundColor = .clear
                   wv.scrollView.contentInsetAdjustmentBehavior = .never
                   context.coordinator.webView = wv
-
-                  let tmpHtml = FileManager.default.temporaryDirectory.appendingPathComponent("perfhud_index.html")
-                  try? Self.html.write(to: tmpHtml, atomically: true, encoding: .utf8)
-                  let docsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-                  wv.loadFileURL(tmpHtml, allowingReadAccessTo: docsDir)
+                  wv.loadHTMLString(Self.html, baseURL: URL(string: "https://localhost/"))
                   return wv
               }
 
@@ -760,17 +830,17 @@ jobs:
             </div>
           </div>
           <script>
-          const STORE_KEY="perfhud_prefs_v4";
+          const STORE_KEY="perfhud_prefs_v5";
           const DEFAULT_PREFS={
             lang:"",
             mode:"paused",
             bgMode:"gray",
             customUrl:"",
-            contentOpacity:98,   // 文字與折線圖不透明度 98%（即預設 2% 透明度）
-            rainbowOpacity:88,   // 彩虹框整體不透明度
-            rainbowSpeed:42,     // 彩虹框轉速 0~100%
-            cornerRadius:78,     // 四角圓角半徑（配合 iOS 27.3 大圓角）
-            chartCardOpacity:54  // 折線圖卡底不透明度
+            contentOpacity:98,
+            rainbowOpacity:88,
+            rainbowSpeed:42,
+            cornerRadius:78,
+            chartCardOpacity:54
           };
 
           function loadPrefs(){
@@ -855,7 +925,6 @@ jobs:
             upH:Array(60).fill(0),dnH:Array(60).fill(0),sumH:Array(60).fill(0),cAll:Array(60).fill(0),cE:Array(60).fill(0),cP:Array(60).fill(0),
             mediaType:"none",pipActive:false,isDark:false,angle:0,pulse:0};
 
-          // 系統深色模式監聽與同步
           const darkMQ=window.matchMedia("(prefers-color-scheme: dark)");
           function syncDarkMode(){
             S.isDark=darkMQ.matches;
@@ -917,7 +986,6 @@ jobs:
             if(b)applyLang(b.dataset.lang);
           };
 
-          // 設定面板開關與滑桿即時綁定
           const settingsBtn=document.getElementById("settingsBtn"),settingsPanel=document.getElementById("settingsPanel");
           settingsBtn.onclick=()=>{
             const open=settingsPanel.classList.toggle("open");
@@ -1097,7 +1165,6 @@ jobs:
             stepRainScreen();
             ctx.clearRect(0,0,W,H);
 
-            // 動態圓角半徑（預設 78% -> 108px，配合 iOS 27.3 PiP 大圓角四角不裁切，四邊維持纖細）
             const outerR=36+(P.cornerRadius/100)*92;
             const pad=6;
             const ix=pad,iy=pad,iw=W-pad*2,ih=H-pad*2;
@@ -1107,7 +1174,7 @@ jobs:
             rr(ctx,ix,iy,iw,ih,innerR);
             ctx.clip();
 
-            // 1. 底層背景（漸層灰支援系統深色模式同步切換）
+            // 1. 底層背景
             if(P.bgMode==="rain"){
               const rg=ctx.createLinearGradient(0,iy,0,iy+ih);
               if(S.isDark){rg.addColorStop(0,"#1e293b");rg.addColorStop(1,"#334155")}
@@ -1141,21 +1208,20 @@ jobs:
               ctx.fillStyle=gg;ctx.fillRect(ix,iy,iw,ih);
             }
 
-            // 2. 蘋果智慧（Apple Intelligence）單一段連續漸淡半透明彩虹框（無兩段分界，四邊纖細、四角順應大圓角）
+            // 2. 蘋果智慧單一段連續漸淡半透明彩虹框（無兩段分界，不吃記憶體）
             const rbAlpha=P.rainbowOpacity/100;
             if(rbAlpha>0.005){
               const rainbow=makeRainbow(ctx,W,H,S.angle);
               ctx.save();
               ctx.strokeStyle=rainbow;
-              const layers=36;
+              const layers=22;
               for(let k=0;k<layers;k++){
                 const ratio=k/layers;
-                // 由邊緣向中心連續三次方平滑衰減至 0，完全消除兩段透明度感
-                const a=rbAlpha*0.18*Math.pow(1.0-ratio,2.6);
+                const a=rbAlpha*0.24*Math.pow(1.0-ratio,2.4);
                 if(a<0.002)continue;
                 ctx.globalAlpha=a;
-                const inset=k*1.65;
-                ctx.lineWidth=3.6;
+                const inset=k*2.4;
+                ctx.lineWidth=4.6;
                 rr(ctx,ix+inset,iy+inset,iw-inset*2,ih-inset*2,Math.max(12,innerR-inset));
                 ctx.stroke();
               }
@@ -1172,7 +1238,6 @@ jobs:
             const subTx=darkTheme?"#cbd5e1":"#334155";
             const divCol=darkTheme?"rgba(255,255,255,.14)":"rgba(15,23,42,.12)";
 
-            // 上半部超大字體（再放大 1.5 倍 + 自動寬度適配防止文字裁切）
             const topY=iy+12,topH=232,midY=topY+topH+6;
             const x1=ix+16,w1=186;
             const x2=x1+w1,w2=312;
@@ -1201,7 +1266,7 @@ jobs:
             ctx.fillStyle=primaryTx;fitText(ctx,`${Math.round(S.totalCpu)}%`,c3,topY+144,w3-14,104,"900");
             ctx.fillStyle=subTx;fitText(ctx,`E:${Math.round(S.eCpu)}% P:${Math.round(S.pCpu)}%`,c3,topY+210,w3-14,40,"800");
 
-            // 欄 4: FPS + 即時響應呼吸點 + 完整雙溫度（不再切掉 K）
+            // 欄 4: FPS + 呼吸閃爍點 + 雙溫度
             const c4=x4+10;
             const tColors=["#16a34a","#d97706","#ea580c","#dc2626"];
             const tCol=tColors[S.thermalLevel]||"#16a34a";
@@ -1215,7 +1280,7 @@ jobs:
             ctx.fillStyle=primaryTx;fitText(ctx,`${Math.round(S.fps)}`,c4,topY+144,w4-14,104,"900");
             ctx.fillStyle=tCol;fitText(ctx,`${S.tempC.toFixed(1)}°C / ${S.tempK.toFixed(1)}K`,c4,topY+210,w4-12,35,"800");
 
-            // 4. 下半部半透明卡底雙折線圖（字體同步放大 1.5 倍）
+            // 4. 下半部半透明卡底雙折線圖
             const cy2=midY+8,ch=ih-(cy2-iy)-14,hw=(iw-44)/2;
             const L={x:ix+16,y:cy2,w:hw,h:ch},R={x:ix+16+hw+12,y:cy2,w:hw,h:ch};
             const cardA=P.chartCardOpacity/100;
@@ -1261,12 +1326,11 @@ jobs:
             line(ctx,rp,S.cE,100,"#16a34a",3.2,null,null);
             line(ctx,rp,S.cP,100,"#e11d48",3.2,null,null);
 
-            ctx.restore(); // 結束文字與折線圖透明度區塊
-            ctx.restore(); // 結束主卡圓角裁切
+            ctx.restore();
+            ctx.restore();
             if(videoTrack&&typeof videoTrack.requestFrame==="function"){try{videoTrack.requestFrame()}catch(_){}}
           }
 
-          // 啟動時恢復所有記憶偏好設定
           syncSlidersUI();
           applyLang(P.lang);
           applyBgMode(P.bgMode);
@@ -1274,7 +1338,7 @@ jobs:
 
           window.nativeTick=draw;
           draw();
-          setInterval(draw,55);
+          setInterval(draw,65);
 
           const vid=document.getElementById("pipVideo"),hero=document.getElementById("heroBtn");let bound=false;
           function bind(){
