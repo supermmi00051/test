@@ -505,6 +505,8 @@ jobs:
           import SwiftUI
           import WebKit
           import UIKit
+          import PhotosUI
+          import UniformTypeIdentifiers
 
           final class LocalMediaSchemeHandler: NSObject, WKURLSchemeHandler {
               static var mediaDir: URL {
@@ -584,7 +586,7 @@ jobs:
               }
           }
 
-          final class WebCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, UIDocumentPickerDelegate {
+          final class WebCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, PHPickerViewControllerDelegate {
               let monitor = SystemMonitor()
               let speedEngine = SpeedEngine()
               weak var webView: WKWebView?
@@ -631,37 +633,57 @@ jobs:
                   if action == "setMode" {
                       speedEngine.setMode(dict["mode"] as? String ?? "paused", customEndpoint: dict["url"] as? String ?? "")
                   } else if action == "pickMedia" {
-                      presentMediaPicker()
+                      presentPhotoPicker()
                   } else if action == "clearSavedMedia" {
                       try? FileManager.default.removeItem(at: LocalMediaSchemeHandler.mediaDir)
                   }
               }
 
-              private func presentMediaPicker() {
+              private func presentPhotoPicker() {
                   DispatchQueue.main.async {
                       guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
                             let root = scene.windows.first?.rootViewController else { return }
                       var top = root
                       while let presented = top.presentedViewController { top = presented }
-                      let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.image, .movie], asCopy: true)
+                      var config = PHPickerConfiguration(photoLibrary: .shared())
+                      config.selectionLimit = 1
+                      config.filter = .any(of: [.images, .videos])
+                      config.preferredAssetRepresentationMode = .current
+                      let picker = PHPickerViewController(configuration: config)
                       picker.delegate = self
-                      picker.allowsMultipleSelection = false
                       top.present(picker, animated: true)
                   }
               }
 
-              func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-                  guard let src = urls.first else { return }
+              func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+                  picker.dismiss(animated: true)
+                  guard let provider = results.first?.itemProvider else { return }
                   let dir = LocalMediaSchemeHandler.mediaDir
-                  try? FileManager.default.removeItem(at: dir)
-                  _ = LocalMediaSchemeHandler.mediaDir
-                  let ext = src.pathExtension.lowercased().isEmpty ? "jpg" : src.pathExtension.lowercased()
                   let stamp = Int(Date().timeIntervalSince1970)
-                  let dst = dir.appendingPathComponent("custom_\(stamp).\(ext)")
-                  do {
-                      try FileManager.default.copyItem(at: src, to: dst)
-                      notifySavedMedia(fileURL: dst)
-                  } catch {}
+
+                  if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
+                      provider.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { [weak self] url, _ in
+                          guard let src = url else { return }
+                          try? FileManager.default.removeItem(at: dir)
+                          _ = LocalMediaSchemeHandler.mediaDir
+                          let ext = src.pathExtension.lowercased().isEmpty ? "mp4" : src.pathExtension.lowercased()
+                          let dst = dir.appendingPathComponent("custom_\(stamp).\(ext)")
+                          if (try? FileManager.default.copyItem(at: src, to: dst)) != nil {
+                              self?.notifySavedMedia(fileURL: dst)
+                          }
+                      }
+                  } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                      provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { [weak self] url, _ in
+                          guard let src = url else { return }
+                          try? FileManager.default.removeItem(at: dir)
+                          _ = LocalMediaSchemeHandler.mediaDir
+                          let ext = src.pathExtension.lowercased().isEmpty ? "jpg" : src.pathExtension.lowercased()
+                          let dst = dir.appendingPathComponent("custom_\(stamp).\(ext)")
+                          if (try? FileManager.default.copyItem(at: src, to: dst)) != nil {
+                              self?.notifySavedMedia(fileURL: dst)
+                          }
+                      }
+                  }
               }
 
               private func restoreSavedMediaIfExists() {
@@ -783,7 +805,7 @@ jobs:
               </div>
               <div class="s-row">
                 <div class="s-lbl"><span id="lblRainbowAlpha"></span><span id="valRainbowAlpha"></span></div>
-                <input type="range" id="rngRainbowAlpha" min="0" max="100" value="88"/>
+                <input type="range" id="rngRainbowAlpha" min="0" max="100" value="92"/>
               </div>
               <div class="s-row">
                 <div class="s-lbl"><span id="lblRainbowSpeed"></span><span id="valRainbowSpeed"></span></div>
@@ -819,7 +841,7 @@ jobs:
               <button class="pill" data-lang="en-US">English (US)</button>
               <button class="pill" data-lang="ja">日本語</button>
             </div>
-            <div class="stage">
+            <div class="stage" id="stageBox">
               <canvas id="hudCanvas" width="960" height="540"></canvas>
               <video id="pipVideo" playsinline webkit-playsinline muted autoplay></video>
             </div>
@@ -830,14 +852,14 @@ jobs:
             </div>
           </div>
           <script>
-          const STORE_KEY="perfhud_prefs_v5";
+          const STORE_KEY="perfhud_prefs_v6";
           const DEFAULT_PREFS={
             lang:"",
             mode:"paused",
             bgMode:"gray",
             customUrl:"",
             contentOpacity:98,
-            rainbowOpacity:88,
+            rainbowOpacity:92,
             rainbowSpeed:42,
             cornerRadius:78,
             chartCardOpacity:54
@@ -952,6 +974,8 @@ jobs:
             document.getElementById("valCornerRadius").textContent=`${P.cornerRadius}%`;
             document.getElementById("rngChartCardAlpha").value=P.chartCardOpacity;
             document.getElementById("valChartCardAlpha").textContent=`${P.chartCardOpacity}%`;
+            const cssRadius=Math.round(18+(P.cornerRadius/100)*34);
+            document.getElementById("stageBox").style.borderRadius=`${cssRadius}px`;
           }
 
           function applyLang(l){
@@ -1163,67 +1187,75 @@ jobs:
               bgVid.play().catch(()=>{});
             }
             stepRainScreen();
-            ctx.clearRect(0,0,W,H);
 
-            const outerR=36+(P.cornerRadius/100)*92;
-            const pad=6;
-            const ix=pad,iy=pad,iw=W-pad*2,ih=H-pad*2;
-            const innerR=Math.max(24,outerR-pad);
-
-            ctx.save();
-            rr(ctx,ix,iy,iw,ih,innerR);
-            ctx.clip();
-
-            // 1. 底層背景
+            // 1. 全畫布鋪滿不透明背景（消除四角外露黑底，圓角僅控制彩虹光暈曲率與外框邊界）
             if(P.bgMode==="rain"){
-              const rg=ctx.createLinearGradient(0,iy,0,iy+ih);
+              const rg=ctx.createLinearGradient(0,0,0,H);
               if(S.isDark){rg.addColorStop(0,"#1e293b");rg.addColorStop(1,"#334155")}
               else{rg.addColorStop(0,"#8cb0d4");rg.addColorStop(1,"#c6dcf0")}
-              ctx.fillStyle=rg;ctx.fillRect(ix,iy,iw,ih);
+              ctx.fillStyle=rg;ctx.fillRect(0,0,W,H);
               ctx.strokeStyle="rgba(255,255,255,.70)";ctx.lineWidth=2.6;ctx.beginPath();
               for(const d of hudDrops){
-                const rx=ix+d.x*iw,ry=iy+d.y*ih;
+                const rx=d.x*W,ry=d.y*H;
                 ctx.moveTo(rx,ry);ctx.lineTo(rx-5,ry+d.l);
                 d.y+=d.s;if(d.y>1.06){d.y=-0.06;d.x=Math.random()}
               }
               ctx.stroke();
               ctx.fillStyle=S.isDark?"rgba(15,23,42,.48)":"rgba(255,255,255,.46)";
-              ctx.fillRect(ix,iy,iw,ih);
+              ctx.fillRect(0,0,W,H);
             }else if(P.bgMode==="media"){
-              ctx.fillStyle=S.isDark?"#0f172a":"#dbe4ee";ctx.fillRect(ix,iy,iw,ih);
+              ctx.fillStyle=S.isDark?"#0f172a":"#dbe4ee";ctx.fillRect(0,0,W,H);
               if(S.mediaType==="image"&&bgImg.complete&&bgImg.naturalWidth>0){
-                drawCover(ctx,bgImg,bgImg.naturalWidth,bgImg.naturalHeight,ix,iy,iw,ih);
+                drawCover(ctx,bgImg,bgImg.naturalWidth,bgImg.naturalHeight,0,0,W,H);
               }else if(S.mediaType==="video"&&bgVid.readyState>=2){
-                drawCover(ctx,bgVid,bgVid.videoWidth,bgVid.videoHeight,ix,iy,iw,ih);
+                drawCover(ctx,bgVid,bgVid.videoWidth,bgVid.videoHeight,0,0,W,H);
               }
               ctx.fillStyle=S.isDark?"rgba(15,23,42,.42)":"rgba(255,255,255,.38)";
-              ctx.fillRect(ix,iy,iw,ih);
+              ctx.fillRect(0,0,W,H);
             }else{
-              const gg=ctx.createLinearGradient(0,iy,0,iy+ih);
+              const gg=ctx.createLinearGradient(0,0,0,H);
               if(S.isDark){
-                gg.addColorStop(0,"rgba(24,29,39,.96)");gg.addColorStop(1,"rgba(14,18,26,.96)");
+                gg.addColorStop(0,"#181d27");gg.addColorStop(1,"#0e121a");
               }else{
-                gg.addColorStop(0,"rgba(251,252,255,.96)");gg.addColorStop(1,"rgba(237,242,249,.96)");
+                gg.addColorStop(0,"#fbfcff");gg.addColorStop(1,"#edf2f9");
               }
-              ctx.fillStyle=gg;ctx.fillRect(ix,iy,iw,ih);
+              ctx.fillStyle=gg;ctx.fillRect(0,0,W,H);
             }
 
-            // 2. 蘋果智慧單一段連續漸淡半透明彩虹框（無兩段分界，不吃記憶體）
+            // 2. 蘋果智慧單一段連續漸淡半透明彩虹框（加厚邊框與四角飽滿圓角光暈，四邊纖細柔順）
+            const innerR=36+(P.cornerRadius/100)*98;
             const rbAlpha=P.rainbowOpacity/100;
             if(rbAlpha>0.005){
               const rainbow=makeRainbow(ctx,W,H,S.angle);
               ctx.save();
               ctx.strokeStyle=rainbow;
-              const layers=22;
+              const layers=32;
               for(let k=0;k<layers;k++){
                 const ratio=k/layers;
-                const a=rbAlpha*0.24*Math.pow(1.0-ratio,2.4);
+                const a=rbAlpha*0.30*Math.pow(1.0-ratio,2.05);
                 if(a<0.002)continue;
                 ctx.globalAlpha=a;
-                const inset=k*2.4;
-                ctx.lineWidth=4.6;
-                rr(ctx,ix+inset,iy+inset,iw-inset*2,ih-inset*2,Math.max(12,innerR-inset));
+                const inset=k*2.6;
+                ctx.lineWidth=7.5;
+                rr(ctx,inset,inset,W-inset*2,H-inset*2,Math.max(14,innerR-inset*0.72));
                 ctx.stroke();
+              }
+              // 四個圓角額外補強徑向弧度光暈，讓圓角飽滿厚實
+              const cornerPads=[
+                {cx:innerR*0.78,cy:innerR*0.78,sa:Math.PI,ea:Math.PI*1.5},
+                {cx:W-innerR*0.78,cy:innerR*0.78,sa:Math.PI*1.5,ea:Math.PI*2},
+                {cx:W-innerR*0.78,cy:H-innerR*0.78,sa:0,ea:Math.PI*0.5},
+                {cx:innerR*0.78,cy:H-innerR*0.78,sa:Math.PI*0.5,ea:Math.PI}
+              ];
+              for(const cp of cornerPads){
+                for(let j=0;j<10;j++){
+                  const jr=j/10;
+                  ctx.globalAlpha=rbAlpha*0.18*Math.pow(1.0-jr,1.8);
+                  ctx.lineWidth=11;
+                  ctx.beginPath();
+                  ctx.arc(cp.cx,cp.cy,Math.max(10,innerR*0.78-j*4.2),cp.sa,cp.ea);
+                  ctx.stroke();
+                }
               }
               ctx.restore();
             }
@@ -1238,51 +1270,53 @@ jobs:
             const subTx=darkTheme?"#cbd5e1":"#334155";
             const divCol=darkTheme?"rgba(255,255,255,.14)":"rgba(15,23,42,.12)";
 
-            const topY=iy+12,topH=232,midY=topY+topH+6;
-            const x1=ix+16,w1=186;
-            const x2=x1+w1,w2=312;
+            const topY=16,topH=240,midY=topY+topH+6;
+            const x1=20,w1=186;
+            const x2=x1+w1,w2=308;
             const x3=x2+w2,w3=214;
-            const x4=x3+w3,w4=(ix+iw-16)-x4;
+            const x4=x3+w3,w4=(W-20)-x4;
 
             ctx.strokeStyle=divCol;ctx.lineWidth=1.6;ctx.beginPath();
             [x2,x3,x4].forEach(lx=>{ctx.moveTo(lx,topY+8);ctx.lineTo(lx,topY+topH-8)});
-            ctx.moveTo(ix+18,midY);ctx.lineTo(ix+iw-18,midY);ctx.stroke();
+            ctx.moveTo(22,midY);ctx.lineTo(W-22,midY);ctx.stroke();
 
             // 欄 1: RAM
             const c1=x1+10;
             ctx.fillStyle="#e11d64";fitText(ctx,"RAM",c1,topY+38,w1-16,38,"800");
             ctx.fillStyle=primaryTx;fitText(ctx,`${Math.round(S.ramPct)}%`,c1,topY+144,w1-14,104,"900");
-            ctx.fillStyle=subTx;fitText(ctx,`${S.ramUsed.toFixed(1)}/${S.ramTotal.toFixed(1)}G`,c1,topY+210,w1-14,42,"800");
+            ctx.fillStyle=subTx;fitText(ctx,`${S.ramUsed.toFixed(1)}/${S.ramTotal.toFixed(1)}G`,c1,topY+212,w1-14,42,"800");
 
             // 欄 2: ネットワーク
             const c2=x2+10;
             ctx.fillStyle="#2563eb";fitText(ctx,t.netTitle,c2,topY+38,w2-16,38,"800");
             ctx.fillStyle=primaryTx;fitText(ctx,`↑${S.upMB.toFixed(1)} ↓${S.downMB.toFixed(1)}`,c2,topY+140,w2-14,70,"900");
-            ctx.fillStyle="#9333ea";fitText(ctx,`Σ ${(S.upMB+S.downMB).toFixed(1)} MB/s`,c2,topY+210,w2-14,44,"800");
+            ctx.fillStyle="#9333ea";fitText(ctx,`Σ ${(S.upMB+S.downMB).toFixed(1)} MB/s`,c2,topY+212,w2-14,44,"800");
 
             // 欄 3: CPU
             const c3=x3+10;
             ctx.fillStyle="#16a34a";fitText(ctx,"CPU",c3,topY+38,w3-16,38,"800");
             ctx.fillStyle=primaryTx;fitText(ctx,`${Math.round(S.totalCpu)}%`,c3,topY+144,w3-14,104,"900");
-            ctx.fillStyle=subTx;fitText(ctx,`E:${Math.round(S.eCpu)}% P:${Math.round(S.pCpu)}%`,c3,topY+210,w3-14,40,"800");
+            ctx.fillStyle=subTx;fitText(ctx,`E:${Math.round(S.eCpu)}% P:${Math.round(S.pCpu)}%`,c3,topY+212,w3-14,40,"800");
 
-            // 欄 4: FPS + 呼吸閃爍點 + 雙溫度
+            // 欄 4: FPS + 呼吸閃爍點 + 攝氏與克氏各自獨立一行大字體
             const c4=x4+10;
             const tColors=["#16a34a","#d97706","#ea580c","#dc2626"];
             const tCol=tColors[S.thermalLevel]||"#16a34a";
-            ctx.fillStyle=subTx;fitText(ctx,"FPS",c4,topY+38,w4-36,38,"800");
+            ctx.fillStyle=subTx;fitText(ctx,"FPS",c4,topY+36,w4-36,36,"800");
             const pulseAlpha=0.32+0.68*(0.5+0.5*Math.sin(S.pulse));
             const pulseR=9.0+2.4*Math.sin(S.pulse);
             ctx.save();
             ctx.globalAlpha=contentAlpha*pulseAlpha;
-            ctx.fillStyle=tCol;ctx.beginPath();ctx.arc(c4+92,topY+26,pulseR,0,Math.PI*2);ctx.fill();
+            ctx.fillStyle=tCol;ctx.beginPath();ctx.arc(c4+90,topY+24,pulseR,0,Math.PI*2);ctx.fill();
             ctx.restore();
-            ctx.fillStyle=primaryTx;fitText(ctx,`${Math.round(S.fps)}`,c4,topY+144,w4-14,104,"900");
-            ctx.fillStyle=tCol;fitText(ctx,`${S.tempC.toFixed(1)}°C / ${S.tempK.toFixed(1)}K`,c4,topY+210,w4-12,35,"800");
+            ctx.fillStyle=primaryTx;fitText(ctx,`${Math.round(S.fps)}`,c4,topY+124,w4-16,92,"900");
+            ctx.fillStyle=tCol;
+            fitText(ctx,`${S.tempC.toFixed(1)}°C`,c4,topY+176,w4-16,42,"900");
+            fitText(ctx,`${S.tempK.toFixed(1)}K`,c4,topY+224,w4-16,42,"900");
 
             // 4. 下半部半透明卡底雙折線圖
-            const cy2=midY+8,ch=ih-(cy2-iy)-14,hw=(iw-44)/2;
-            const L={x:ix+16,y:cy2,w:hw,h:ch},R={x:ix+16+hw+12,y:cy2,w:hw,h:ch};
+            const cy2=midY+8,ch=H-cy2-18,hw=(W-52)/2;
+            const L={x:20,y:cy2,w:hw,h:ch},R={x:20+hw+12,y:cy2,w:hw,h:ch};
             const cardA=P.chartCardOpacity/100;
             const cardFill=darkTheme?`rgba(30,41,59,${cardA})`:`rgba(255,255,255,${cardA})`;
 
@@ -1326,7 +1360,6 @@ jobs:
             line(ctx,rp,S.cE,100,"#16a34a",3.2,null,null);
             line(ctx,rp,S.cP,100,"#e11d48",3.2,null,null);
 
-            ctx.restore();
             ctx.restore();
             if(videoTrack&&typeof videoTrack.requestFrame==="function"){try{videoTrack.requestFrame()}catch(_){}}
           }
